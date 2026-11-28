@@ -199,17 +199,153 @@ powershell_vm_restore_backup() {
 
 powershell_vm_remove_startup() {
     if ! mountpoint -q "$VED_WINDOWS_MOUNT" 2>/dev/null; then
-        powershell_mount_partition "$VED_ROOT_PARTITION" "$VED_WINDOWS_MOUNT" ||
+        windows_mount_partition "$VED_ROOT_PARTITION" "$VED_WINDOWS_MOUNT" ||
             return 1
     fi
-    powershell_remove_windows_startup
+    windows_remove_startup
+}
+
+# Rollback restores the original bytes, so save the guest's evidence outside the
+# Windows partition before doing it. This is what makes a failed run debuggable.
+powershell_vm_save_guest_logs() {
+    local source="${1:-$VED_WINDOWS_MOUNT/VEDUpdates}"
+    local destination="$VED_VM_DIR/guest-logs"
+    local name
+
+    mkdir -p "$destination" || return 0
+    for name in ved-update-status.txt ved-startup-fired.txt ved-auto-apply.log ved-update-discovery.log; do
+        [[ -f "$source/$name" ]] || continue
+        cp -f "$source/$name" "$destination/$name" 2>/dev/null || continue
+        info "$(t windows_update_vm_log_saved "$destination/$name")"
+    done
+}
+
+powershell_vm_nbd_connect() {
+    local overlay="$1" device
+
+    have modprobe && modprobe nbd max_part=16 >/dev/null 2>&1 || true
+    for device in /dev/nbd{0..15}; do
+        [[ -e "$device" || -c "$device" ]] || continue
+        qemu-nbd -r -c "$device" "$overlay" >/dev/null 2>&1 || continue
+        printf '%s\n' "$device"
+        return 0
+    done
+    return 1
+}
+
+powershell_vm_nbd_disconnect() {
+    local device="$1"
+
+    [[ -n "$device" ]] || return 0
+    qemu-nbd -d "$device" >/dev/null 2>&1 || true
+}
+
+# Inspect the VM's result through qemu-nbd before writing any overlay blocks back.
+# If the guest was not shut down cleanly, NTFS may be dirty here; in that case the
+# real Windows partition is left untouched instead of being corrupted.
+powershell_vm_overlay_result() {
+    local overlay="$1" part_start="$2" part_size="$3" probe="$4"
+    local error_file="$VED_VM_DIR/overlay-mount.err"
+    local nbd="" loop="" mount_type="" result="PROBE_FAILED"
+
+    : >"$error_file" 2>/dev/null || true
+    cleanup_add_file "$error_file"
+
+    if ! have qemu-nbd || ! have losetup; then
+        warn "$(t windows_update_vm_overlay_probe_failed)"
+        printf '%s\n' "$result"
+        return 0
+    fi
+
+    nbd="$(powershell_vm_nbd_connect "$overlay")" || {
+        warn "$(t windows_update_vm_overlay_probe_failed)"
+        printf '%s\n' "$result"
+        return 0
+    }
+    loop="$(losetup -f --show --read-only --offset "$part_start" \
+        --sizelimit "$part_size" "$nbd" 2>>"$error_file")" || {
+        warn "$(t windows_update_vm_overlay_probe_failed)"
+        cat "$error_file" >&2
+        powershell_vm_nbd_disconnect "$nbd"
+        printf '%s\n' "$result"
+        return 0
+    }
+
+    mount_type="$(windows_mount_type)" || mount_type=""
+    mkdir -p "$probe" 2>/dev/null || mount_type=""
+    cleanup_add_dir "$probe"
+    umount_path "$probe"
+
+    if [[ -n "$mount_type" ]] &&
+       ! mount -t "$mount_type" -o ro,nosuid,nodev "$loop" "$probe" 2>>"$error_file"; then
+        warn "$(t windows_update_vm_overlay_probe_failed)"
+        cat "$error_file" >&2
+        umount_path "$probe"
+        losetup -d "$loop" >/dev/null 2>&1 || true
+        powershell_vm_nbd_disconnect "$nbd"
+        printf 'DIRTY\n'
+        return 0
+    fi
+    cleanup_add_mount "$probe"
+
+    powershell_vm_save_guest_logs "$probe/VEDUpdates"
+    if [[ -f "$probe/VEDUpdates/ved-update-status.txt" ]] &&
+       grep -Eq 'SUCCESS|FAILED' "$probe/VEDUpdates/ved-update-status.txt" 2>/dev/null; then
+        if grep -Fq 'FAILED' "$probe/VEDUpdates/ved-update-status.txt"; then
+            result='FAILED'
+        else
+            result='SUCCESS'
+        fi
+    else
+        result='MISSING'
+    fi
+
+    umount_path "$probe"
+    losetup -d "$loop" >/dev/null 2>&1 || true
+    powershell_vm_nbd_disconnect "$nbd"
+    printf '%s\n' "$result"
+}
+
+# Check the merged partition and roll back before any cleanup can delete the
+# backup. A failed post-merge mount is the dangerous case: dying directly used
+# to leave the modified bytes on the real disk.
+powershell_vm_check_merged_result() {
+    local part="$1" mount_point="$2" backup="$3" ranges="$4"
+    local status_file="$mount_point/VEDUpdates/ved-update-status.txt"
+
+    VED_WINDOWS_WRITE=0
+    if ! windows_mount_partition "$part" "$mount_point"; then
+        info "$(t windows_update_vm_restoring)"
+        powershell_vm_restore_backup "$backup" "$ranges" >/dev/null 2>&1 || true
+        powershell_vm_remove_startup >/dev/null 2>&1 || true
+        die "$(t windows_update_vm_failed)"
+        return 1
+    fi
+
+    if [[ ! -f "$status_file" ]] ||
+       ! grep -Eq 'SUCCESS|FAILED' "$status_file" 2>/dev/null; then
+        info "$(t windows_update_vm_no_status)"
+        powershell_vm_save_guest_logs
+        powershell_vm_restore_backup "$backup" "$ranges" >/dev/null 2>&1 || true
+        powershell_vm_remove_startup >/dev/null 2>&1 || true
+        die "$(t windows_update_vm_failed)"
+        return 1
+    fi
+    if grep -Fq 'FAILED' "$status_file"; then
+        info "$(t windows_update_vm_restoring)"
+        powershell_vm_save_guest_logs
+        powershell_vm_restore_backup "$backup" "$ranges" >/dev/null 2>&1 || true
+        powershell_vm_remove_startup >/dev/null 2>&1 || true
+        die "$(t windows_update_vm_failed)"
+        return 1
+    fi
 }
 
 powershell_update_vm() {
     local kb="${VED_UPDATE_KB:-}" plan="" helper plan_env discovery_log count=""
     local candidate="" packages="" boot_loader="" esp_image="" overlay="" backup=""
-    local map_file="" ranges="" saved_disk="$VED_DISK" partition_info=""
-    local part_start="" part_size="" disk_size="" arch rows="0" status_file=""
+    local map_file="" ranges="" probe_dir="" guest_result="" saved_disk="$VED_DISK" partition_info=""
+    local part_start="" part_size="" disk_size="" arch rows="0"
     local qemu_rc=0 merged=0
     local saved_image="$VED_IMAGE" saved_guest="$VED_GUEST_OS" saved_arch="$VED_ARCH"
     local saved_storage="$VED_STORAGE_MODE" saved_boot="$VED_BOOT"
@@ -221,7 +357,7 @@ powershell_update_vm() {
 
     if [[ -z "$saved_disk" && -n "$VED_ROOT_PARTITION" ]]; then
         local numbers disk num
-        numbers="$(powershell_partition_disk_number "$VED_ROOT_PARTITION" 2>/dev/null || true)"
+        numbers="$(windows_partition_disk_number "$VED_ROOT_PARTITION" 2>/dev/null || true)"
         read -r disk num <<<"$numbers"
         saved_disk="$disk"
     fi
@@ -268,20 +404,21 @@ powershell_update_vm() {
     fi
     plan_env="$VED_UPDATE_STAGE_DIR/ved-update-plan.env"
     [[ -f "$plan_env" ]] || die "$(t windows_update_discovery_failed)"
-    count="$(powershell_plan_value VED_UPDATE_PACKAGE_COUNT "$plan_env")"
+    count="$(windows_plan_value VED_UPDATE_PACKAGE_COUNT "$plan_env")"
     if [[ -z "$count" || "$count" == "0" ]]; then
         info "$(t windows_update_up_to_date)"
         return 0
     fi
-    kb="$(powershell_plan_value VED_UPDATE_KB "$plan_env")"
-    candidate="$(powershell_plan_value VED_UPDATE_CANDIDATE_VERSION "$plan_env")"
-    packages="$(powershell_plan_value VED_UPDATE_PACKAGE_NAMES "$plan_env")"
-    powershell_validate_auto_plan "$kb" "$candidate" "$packages"
+    kb="$(windows_plan_value VED_UPDATE_KB "$plan_env")"
+    candidate="$(windows_plan_value VED_UPDATE_CANDIDATE_VERSION "$plan_env")"
+    packages="$(windows_plan_value VED_UPDATE_PACKAGE_NAMES "$plan_env")"
+    windows_validate_auto_plan "$kb" "$candidate" "$packages"
     info "$(t windows_update_found "$kb" "$count")"
 
     rm -f "$VED_UPDATE_STAGE_DIR/ved-update-status.txt" \
+        "$VED_UPDATE_STAGE_DIR/ved-startup-fired.txt" \
         "$VED_UPDATE_STAGE_DIR/ved-auto-apply.log"
-    powershell_write_auto_apply "$kb" "$candidate" "$packages" shutdown
+    windows_write_auto_apply "$kb" "$candidate" "$packages" shutdown
     info "$(t windows_update_apply_ready "$VED_UPDATE_APPLY_SCRIPT")"
 
     powershell_vm_assert_partition_on_disk "$VED_ROOT_PARTITION" "$saved_disk" ||
@@ -298,7 +435,7 @@ powershell_update_vm() {
     sync || true
     umount_path "$VED_WINDOWS_MOUNT"
 
-    boot_loader="$(powershell_windows_bootloader "$saved_disk" 2>/dev/null || true)"
+    boot_loader="$(windows_esp_bootloader "$saved_disk" 2>/dev/null || true)"
     [[ -n "$boot_loader" ]] || die "$(t windows_update_vm_bootloader_failed)"
     esp_image="$(powershell_vm_esp_image "$boot_loader" "$arch")"
     info "$(t windows_update_vm_esp_ready)"
@@ -356,6 +493,22 @@ powershell_update_vm() {
         die "$(t windows_update_vm_no_qemu)"
     fi
 
+    # Verify the guest result before touching the real disk. A VM that was not
+    # shut down cleanly can leave NTFS dirty; merging those bytes first would
+    # make the original Windows partition unmountable.
+    probe_dir="$VED_VM_DIR/overlay-probe"
+    guest_result="$(powershell_vm_overlay_result "$overlay" "$part_start" \
+        "$part_size" "$probe_dir")" || guest_result="PROBE_FAILED"
+    if [[ "$guest_result" != "SUCCESS" ]]; then
+        if [[ "$guest_result" == "MISSING" ]]; then
+            info "$(t windows_update_vm_no_status)"
+        else
+            info "$(t windows_update_vm_no_merge "$guest_result")"
+        fi
+        powershell_vm_remove_startup >/dev/null 2>&1 || true
+        die "$(t windows_update_vm_failed)"
+    fi
+
     rows="$(powershell_vm_changed_ranges "$overlay" "$map_file" "$ranges" \
         "$part_start" "$part_size" 2>/dev/null || true)"
     [[ "$rows" =~ ^[0-9]+$ ]] || rows=0
@@ -367,25 +520,10 @@ powershell_update_vm() {
     fi
     merged=1
 
-    VED_WINDOWS_WRITE=0
-    powershell_mount_partition "$VED_ROOT_PARTITION" "$VED_WINDOWS_MOUNT"
-    status_file="$VED_WINDOWS_MOUNT/VEDUpdates/ved-update-status.txt"
-
-    if [[ ! -f "$status_file" ]] ||
-       ! grep -Eq 'SUCCESS|FAILED' "$status_file" 2>/dev/null; then
-        info "$(t windows_update_vm_no_status)"
-        powershell_vm_restore_backup "$backup" "$ranges" >/dev/null 2>&1 || true
-        powershell_vm_remove_startup >/dev/null 2>&1 || true
-        die "$(t windows_update_vm_failed)"
-    fi
-    if grep -Fq 'FAILED' "$status_file"; then
-        info "$(t windows_update_vm_restoring)"
-        powershell_vm_restore_backup "$backup" "$ranges" >/dev/null 2>&1 || true
-        powershell_vm_remove_startup >/dev/null 2>&1 || true
-        die "$(t windows_update_vm_failed)"
-    fi
+    powershell_vm_check_merged_result "$VED_ROOT_PARTITION" \
+        "$VED_WINDOWS_MOUNT" "$backup" "$ranges"
 
     ((merged == 1)) || die "$(t windows_update_vm_failed)"
     info "$(t windows_update_vm_success)"
-    powershell_show_update_status
+    windows_show_update_status
 }

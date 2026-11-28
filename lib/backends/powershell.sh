@@ -63,129 +63,23 @@ powershell_fail_missing() {
     exit 1
 }
 
-powershell_existing_mountpoint() {
-    local part="$1" mountpoint
-
-    mountpoint="$(lsblk -nrpo MOUNTPOINT "$part" 2>/dev/null | head -n1 || true)"
-    [[ -n "$mountpoint" && "$mountpoint" != "[SWAP]" ]] || return 0
-    printf '%s' "$mountpoint"
-}
-
-# hiberfil.sys is created whenever hibernation is enabled, so it also exists on
-# a Windows installation that was shut down cleanly with Fast Startup off. Its
-# mere presence is NOT proof that the volume is hibernated. Only a large file
-# with a real hibernation header counts when no NTFS probe is available.
-powershell_is_hibernated() {
-    local root="$1" file size magic
-    for file in "$root/hiberfil.sys" "$root/Windows/System32/hiberfil.sys"; do
-        [[ -f "$file" ]] || continue
-        size="$(stat -c %s "$file" 2>/dev/null || printf '0')"
-        ((size >= 1048576)) || continue
-        # Read the header as hex: command substitution cannot hold NUL bytes,
-        # and a zeroed hiberfil.sys is the common clean-shutdown case.
-        magic="$(LC_ALL=C od -An -v -tx1 -N4 "$file" 2>/dev/null |
-            tr -d ' \n')"
-        case "$magic" in
-            68696272|48494252|77616b65|57414b45) return 0 ;;
-        esac
-    done
-    return 1
-}
-
-# ntfs-3g.probe performs the same safety check as an ntfs-3g read-write mount
-# without writing anything. The kernel ntfs3 driver does not do this reliably,
-# so prefer the probe whenever ntfs-3g is installed.
-powershell_volume_writable() {
-    local part="$1" root="$2" error
-    if command -v ntfs-3g.probe >/dev/null 2>&1; then
-        error="$(ntfs-3g.probe --readwrite "$part" 2>&1)" || {
-            debug "ntfs-3g.probe refused read-write access: $error"
-            return 1
-        }
-        return 0
-    fi
-    ! powershell_is_hibernated "$root"
-}
-
-powershell_mount_options() {
-    local mode="$1"
-    local uid="${VED_GUI_UID:-0}" gid="${VED_GUI_GID:-0}"
-    local options="$mode,nosuid,nodev"
-
-    if [[ -n "${VED_GUI_USER:-}" && "$uid" != "0" ]]; then
-        options+=",uid=$uid,gid=$gid"
-    fi
-    printf '%s' "$options"
-}
-
-powershell_mount_partition() {
-    local part="$1" target="$2" mount_type fstype options existing mount_error
-    local -a mount_command=()
-
-    existing="$(powershell_existing_mountpoint "$part")"
-    if [[ -n "$existing" ]]; then
-        VED_WINDOWS_MOUNT="$existing"
-        info "$(t windows_using_existing_mount "$existing")"
-        if [[ "$VED_WINDOWS_WRITE" -eq 1 ]]; then
-            warn "$(t windows_write_existing_mount)"
-        fi
-        return 0
-    fi
-
-    fstype="$(lsblk -nrpo FSTYPE "$part" 2>/dev/null | head -n1 || true)"
-    if [[ "${fstype,,}" == *bitlocker* ]]; then
-        die "$(t windows_bitlocker "$part")"
-    fi
-
-    mount_type="$(windows_mount_type)" || die "$(t windows_ntfs_missing)"
-
-    info "$(t windows_mounting)"
-    mkdir -p "$target"
-    umount_path "$target"
-
-    options="$(powershell_mount_options ro)"
-    mount_command=(mount -t "$mount_type" -o "$options" "$part" "$target")
-    if [[ "$VED_DRY_RUN" -eq 1 ]]; then
-        info "$(t dry_run)"
-        print_command "${mount_command[@]}"
-        printf '\n'
-        VED_WINDOWS_MOUNT="$target"
-        return 0
-    fi
-
-    if ! mount_error="$("${mount_command[@]}" 2>&1)"; then
-        case "$mount_error" in
-            *[Bb]it[Ll]ocker*) die "$(t windows_bitlocker "$part")" ;;
-            *[Hh]ibernat*|*[Ff]ast[Rr]tart*|*[Dd]irty*)
-                die "$(t windows_hibernated)" ;;
-        esac
-        debug "mount failed: $mount_error"
-        die "$(t windows_mount_failed "$part")"
-    fi
-    cleanup_add_mount "$target"
-    VED_WINDOWS_MOUNT="$target"
-
-    if [[ "$VED_WINDOWS_WRITE" -eq 1 ]]; then
-        powershell_volume_writable "$part" "$target" ||
-            die "$(t windows_hibernated)"
-        umount_path "$target"
-        options="$(powershell_mount_options rw)"
-        if mount_error="$(mount -t "$mount_type" -o "$options" "$part" "$target" 2>&1)"; then
-            :
-        else
-            case "$mount_error" in
-                *[Hh]ibernat*|*[Ff]ast[Rr]tart*|*[Dd]irty*)
-                    die "$(t windows_hibernated)" ;;
-                *)
-                    debug "read-write mount failed: $mount_error"
-                    die "$(t windows_mount_failed "$part")" ;;
-            esac
-        fi
-        cleanup_add_mount "$target"
-    fi
-
-    info "$(t windows_ready "$target")"
-}
+# Compatibility wrappers: the implementations now live in lib/windows_utils.sh.
+powershell_existing_mountpoint() { windows_existing_mountpoint "$@"; }
+powershell_is_hibernated() { windows_is_hibernated "$@"; }
+powershell_volume_writable() { windows_volume_writable "$@"; }
+powershell_mount_options() { windows_mount_options "$@"; }
+powershell_mount_partition() { windows_mount_partition "$@"; }
+powershell_plan_value() { windows_plan_value "$@"; }
+powershell_gpo_encoding() { windows_gpo_encoding "$@"; }
+powershell_gpo_decode() { windows_gpo_decode "$@"; }
+powershell_gpo_encode() { windows_gpo_encode "$@"; }
+powershell_gpo_work_file() { windows_gpo_work_file "$@"; }
+powershell_show_update_status() { windows_show_update_status "$@"; }
+powershell_windows_bootloader() { windows_esp_bootloader "$@"; }
+powershell_partition_disk_number() { windows_partition_disk_number "$@"; }
+powershell_remove_windows_startup() { windows_remove_startup "$@"; }
+powershell_write_auto_apply() { windows_write_auto_apply "$@"; }
+powershell_validate_auto_plan() { windows_validate_auto_plan "$@"; }
 
 # Generated .ps1 files are launched as the graphical user (via runuser), so they
 # must live in a directory that user can traverse. VED_RUN_DIR is root-only.
@@ -526,30 +420,7 @@ powershell_run_update() {
     "${runner[@]}" "$binary" "${pwsh_args[@]}"
 }
 
-powershell_plan_value() {
-    local key="$1" file="$2"
 
-    sed -n "s/^${key}=//p" "$file" 2>/dev/null | head -n1 || true
-}
-
-powershell_show_update_status() {
-    local status=""
-
-    if [[ -f "$VED_WINDOWS_MOUNT/VEDUpdates/ved-update-status.txt" ]]; then
-        status="$VED_WINDOWS_MOUNT/VEDUpdates/ved-update-status.txt"
-    elif [[ -f "$VED_WINDOWS_MOUNT/VEDUpdates/ved-auto-apply.log" ]]; then
-        status="$VED_WINDOWS_MOUNT/VEDUpdates/ved-auto-apply.log"
-    fi
-
-    if [[ -z "$status" ]]; then
-        warn "$(t windows_update_no_status)"
-        return 0
-    fi
-
-    info "$(t windows_update_status_title)"
-    cat "$status"
-    printf '\n'
-}
 
 powershell_windows_boot_entry() {
     local entries
@@ -582,88 +453,16 @@ powershell_windows_boot_entry() {
     '
 }
 
-powershell_windows_bootloader() {
-    local disk="$1" part fstype parttype probe mounted own loader rel
-    local -a candidates=()
 
-    while read -r part fstype parttype; do
-        [[ -n "$part" ]] || continue
-        case "${parttype,,}" in
-            c12a7328-f81f-11d2-ba4b-00a0c93ec93b) ;;
-            *)
-                [[ "${fstype,,}" == vfat || "${fstype,,}" == fat32 ]] || continue
-                ;;
-        esac
-        candidates+=("$part")
-    done < <(lsblk -nrpo NAME,FSTYPE,PARTTYPE "$disk" 2>/dev/null)
-
-    for part in "${candidates[@]}"; do
-        own=0
-        mounted="$(findmnt -nrno TARGET "$part" 2>/dev/null | head -n1 || true)"
-        if [[ -n "$mounted" && -d "$mounted" ]]; then
-            probe="$mounted"
-        else
-            probe="$VED_VM_DIR/windows-esp-probe"
-            mkdir -p "$probe" 2>/dev/null || continue
-            cleanup_add_dir "$probe"
-            mount -o ro "$part" "$probe" 2>/dev/null || continue
-            own=1
-        fi
-
-        for rel in EFI/Microsoft/Boot/bootmgfw.efi \
-                   EFI/Microsoft/Boot/bootmgr.efi \
-                   EFI/Boot/BootX64.efi; do
-            [[ -f "$probe/$rel" ]] || continue
-            # BootX64.efi alone is ambiguous: Linux distributors also install a
-            # fallback loader there. Accept it only when the same ESP contains
-            # Microsoft boot files or the loader itself identifies as Microsoft.
-            if [[ "$rel" == EFI/Boot/BootX64.efi &&
-                  ! -d "$probe/EFI/Microsoft" ]] &&
-                ! grep -aqi microsoft "$probe/$rel" 2>/dev/null; then
-                continue
-            fi
-            printf '%s|\\%s\n' "$part" "${rel//\//\\}"
-            if ((own)); then
-                umount_path "$probe"
-            fi
-            return 0
-        done
-        if ((own)); then
-            umount_path "$probe"
-        fi
-    done
-    return 1
-}
-
-powershell_partition_disk_number() {
-    local part="$1" info="" disk="" num=""
-
-    info="$(lsblk -nrpo PKNAME,PARTN "$part" 2>/dev/null | head -n1 || true)"
-    read -r disk num <<<"$info"
-    if [[ -z "$disk" || ! "$num" =~ ^[0-9]+$ ]]; then
-        case "$part" in
-            /dev/nvme*p[0-9]*|/dev/mmcblk*p[0-9]*)
-                disk="${part%p*}"
-                num="${part##*p}"
-                ;;
-            /dev/sd*[0-9]|/dev/vd*[0-9]|/dev/xvd*[0-9])
-                disk="${part%[0-9]*}"
-                num="${part##*[!0-9]}"
-                ;;
-        esac
-    fi
-    [[ -n "$disk" && "$num" =~ ^[0-9]+$ ]] || return 1
-    printf '%s %s\n' "$disk" "$num"
-}
 
 powershell_add_windows_boot_entry() {
     local loader part efi_path numbers disk num output id
 
     [[ -n "$VED_DISK" ]] || return 1
-    loader="$(powershell_windows_bootloader "$VED_DISK")" || return 1
+    loader="$(windows_esp_bootloader "$VED_DISK")" || return 1
     part="${loader%%|*}"
     efi_path="${loader#*|}"
-    numbers="$(powershell_partition_disk_number "$part")" || return 1
+    numbers="$(windows_partition_disk_number "$part")" || return 1
     read -r disk num <<<"$numbers"
 
     output="$(efibootmgr -c -d "$disk" -p "$num" \
@@ -734,46 +533,12 @@ powershell_remove_boot_restore() {
     rm -f "$order_file" "$unit" "$helper" || true
 }
 
-powershell_remove_windows_startup() {
-    local scripts_dir="$VED_WINDOWS_MOUNT/Windows/System32/GroupPolicy/Machine/Scripts"
-    local launcher="$scripts_dir/Startup/ved-auto-update.cmd"
-    local scripts_ini="$scripts_dir/scripts.ini"
-    local temporary="$scripts_ini.ved.remove.tmp"
-
-    if [[ "$VED_DRY_RUN" -eq 1 ]]; then
-        print_command rm -f "$launcher"
-        printf '\n'
-        return 0
-    fi
-
-    rm -f "$launcher" || true
-    [[ -f "$scripts_ini" ]] || return 0
-
-    awk '
-        /ved-auto-update\.cmd/ {
-            if (match($0, /^[0-9]+/)) {
-                drop[substr($0, RSTART, RLENGTH)] = 1
-            }
-            next
-        }
-        {
-            if (match($0, /^[0-9]+/)) {
-                idx = substr($0, RSTART, RLENGTH)
-                if ((idx in drop) && /Parameters=/) {
-                    next
-                }
-            }
-            print
-        }
-    ' "$scripts_ini" >"$temporary" || return 0
-    mv -f "$temporary" "$scripts_ini" || return 0
-}
 
 powershell_rollback_auto() {
     if [[ "$VED_DRY_RUN" -eq 1 ]]; then
         print_command efibootmgr -N
         printf '\n'
-        powershell_remove_windows_startup
+        windows_remove_startup
         powershell_remove_boot_restore
         return 0
     fi
@@ -787,7 +552,7 @@ powershell_rollback_auto() {
         fi
         efibootmgr -N >/dev/null 2>&1 || true
     fi
-    powershell_remove_windows_startup
+    windows_remove_startup
     powershell_remove_boot_restore
 }
 
@@ -896,172 +661,7 @@ UNIT
     info "$(t windows_update_boot_restore_ready)"
 }
 
-powershell_write_auto_apply() {
-    local kb="$1" candidate="$2" package_names="$3" action="${4:-reboot}"
-    local stage="$VED_UPDATE_STAGE_DIR"
-    local windows_path="$VED_UPDATE_WINDOWS_PATH"
-    local gpt_ini="$VED_WINDOWS_MOUNT/Windows/System32/GroupPolicy/gpt.ini"
-    local apply_linux="$stage/ved-auto-apply.ps1"
-    local apply_windows="$windows_path\\ved-auto-apply.ps1"
-    local scripts_dir="$VED_WINDOWS_MOUNT/Windows/System32/GroupPolicy/Machine/Scripts"
-    local startup_dir="$scripts_dir/Startup"
-    local launcher="$startup_dir/ved-auto-update.cmd"
-    local launcher_windows='C:\Windows\System32\GroupPolicy\Machine\Scripts\Startup\ved-auto-update.cmd'
-    local scripts_ini="$scripts_dir/scripts.ini"
-    local status_windows="$windows_path\\ved-update-status.txt"
-    local stale gpt_version index candidate_index package_name
-    local package_list="" first_package=1
-    local -a planned_packages=()
 
-    [[ "$action" == reboot || "$action" == shutdown ]] ||
-        die "$(t windows_update_plan_invalid)"
-
-    IFS=' ' read -r -a planned_packages <<<"$3"
-    for package_name in "${planned_packages[@]}"; do
-        [[ -n "$package_name" ]] || continue
-        ((first_package)) || package_list+=$'\n'
-        package_list+="    '${package_name//\'/\'\'}'"
-        first_package=0
-    done
-
-    mkdir -p "$startup_dir" ||
-        die "$(t windows_update_gpo_failed)"
-
-    if [[ -f "$gpt_ini" ]]; then
-        gpt_version="$(sed -n 's/^Version=[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
-            "$gpt_ini" 2>/dev/null | head -n1 || true)"
-        if [[ "$gpt_version" =~ ^[0-9]+$ ]]; then
-            gpt_version=$((gpt_version + 1))
-            awk -v version="$gpt_version" \
-                '!done && /^Version=/ { print "Version=" version; done=1; next } { print }' \
-                "$gpt_ini" >"$gpt_ini.ved.tmp" ||
-                die "$(t windows_update_gpo_failed)"
-            mv -f "$gpt_ini.ved.tmp" "$gpt_ini" ||
-                die "$(t windows_update_gpo_failed)"
-        fi
-    else
-        printf '[General]\r\nVersion=1\r\n' >"$gpt_ini" ||
-            die "$(t windows_update_gpo_failed)"
-    fi
-
-    if [[ -f "$scripts_ini" ]]; then
-        cp -f "$scripts_ini" "$scripts_ini.ved.bak" ||
-            die "$(t windows_update_gpo_failed)"
-        while IFS= read -r stale; do
-            [[ -n "$stale" ]] || continue
-            awk -v idx="$stale" \
-                '$0 !~ ("^" idx "CmdLine=") && $0 !~ ("^" idx "Parameters=")' \
-                "$scripts_ini" >"$scripts_ini.ved.tmp" ||
-                die "$(t windows_update_gpo_failed)"
-            mv -f "$scripts_ini.ved.tmp" "$scripts_ini" ||
-                die "$(t windows_update_gpo_failed)"
-        done < <(sed -n 's/^\([0-9][0-9]*\)CmdLine=.*ved-auto-update\.cmd.*/\1/p' \
-            "$scripts_ini" 2>/dev/null | sort -u)
-    fi
-
-    index=""
-    for candidate_index in {100..999}; do
-        if ! grep -q "^${candidate_index}CmdLine=" "$scripts_ini" 2>/dev/null; then
-            index="$candidate_index"
-            break
-        fi
-    done
-    [[ -n "$index" ]] || die "$(t windows_update_gpo_failed)"
-
-    printf '@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%s"\r\nexit /b %%errorlevel%%\r\n' \
-        "$apply_windows" >"$launcher" ||
-        die "$(t windows_update_gpo_failed)"
-
-    if ! grep -q '^\[Startup\]' "$scripts_ini" 2>/dev/null; then
-        printf '\r\n[Startup]\r\n' >>"$scripts_ini"
-    fi
-    printf '%sCmdLine=%s\r\n%sParameters=\r\n' \
-        "$index" "$launcher_windows" "$index" >>"$scripts_ini" ||
-        die "$(t windows_update_gpo_failed)"
-
-    cat >"$apply_linux" <<EOF
-\$ErrorActionPreference = 'Continue'
-\$stage = '$windows_path'
-\$status = '$status_windows'
-\$log = Join-Path \$stage 'ved-auto-apply.log'
-\$kb = '$kb'
-\$target = '$candidate'
-\$iniIndex = '$index'
-\$packageNames = @(
-$package_list
-)
-
-function Write-VedStatus {
-    param([string]\$Text)
-    Add-Content -LiteralPath \$status -Value ((Get-Date -Format o) + ' ' + \$Text) -Encoding ASCII
-}
-
-function Remove-VedStartupEntry {
-    \$startup = Join-Path \$env:SystemRoot 'System32\GroupPolicy\Machine\Scripts\Startup\ved-auto-update.cmd'
-    \$scriptsIni = Join-Path \$env:SystemRoot 'System32\GroupPolicy\Machine\Scripts\scripts.ini'
-    Remove-Item -LiteralPath \$startup -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath \$scriptsIni) {
-        \$pattern = '^' + \$iniIndex + '(CmdLine|Parameters)='
-        \$kept = @()
-        foreach (\$line in @(Get-Content -LiteralPath \$scriptsIni -ErrorAction SilentlyContinue)) {
-            if (\$line -match \$pattern) { continue }
-            \$kept += \$line
-        }
-        Set-Content -LiteralPath \$scriptsIni -Value \$kept -Encoding ASCII
-    }
-}
-
-Set-Content -LiteralPath \$status -Value ((Get-Date -Format o) + ' START VED automatic Windows Update') -Encoding ASCII
-Write-VedStatus ('TARGET ' + \$kb + ' ' + \$target)
-try {
-    if (\$packageNames.Count -eq 0) {
-        throw 'No staged MSU/CAB packages were selected.'
-    }
-    \$dism = Join-Path \$env:SystemRoot 'System32\dism.exe'
-    foreach (\$name in \$packageNames) {
-        \$package = Join-Path \$stage \$name
-        if (-not (Test-Path -LiteralPath \$package -PathType Leaf)) {
-            throw ('Missing staged package: ' + \$name)
-        }
-        Write-VedStatus ('ADD ' + \$name)
-        & \$dism /Online /Add-Package /PackagePath:"\$package" /NoRestart /LogPath:"\$log"
-        if (\$LASTEXITCODE -ne 0) {
-            throw ('DISM failed for ' + \$name + ' with exit code ' + \$LASTEXITCODE)
-        }
-    }
-    Write-VedStatus ('SUCCESS ' + \$kb + ' ' + \$target)
-} catch {
-    Write-VedStatus ('FAILED ' + \$_.Exception.Message)
-} finally {
-    Remove-VedStartupEntry
-}
-Start-Sleep -Seconds 5
-\$shutdown = Join-Path \$env:SystemRoot 'System32\shutdown.exe'
-if ('$action' -eq 'shutdown') {
-    & \$shutdown /s /t 20 /f /c "VED Windows Update finished in the VM"
-} else {
-    & \$shutdown /r /t 20 /f /c "VED Windows Update finished; returning to Linux"
-}
-EOF
-}
-
-powershell_validate_auto_plan() {
-    local kb="$1" candidate="$2" packages="$3"
-    local name
-    local -a names=()
-
-    [[ "$kb" =~ ^(KB[0-9]{4,})(,KB[0-9]{4,})*$ ]] ||
-        die "$(t windows_update_plan_invalid)"
-    [[ "$candidate" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] ||
-        die "$(t windows_update_plan_invalid)"
-
-    IFS=' ' read -r -a names <<<"$packages"
-    ((${#names[@]} > 0)) || die "$(t windows_update_plan_invalid)"
-    for name in "${names[@]}"; do
-        [[ "$name" =~ ^[A-Za-z0-9._-]+\.(msu|cab)$ ]] ||
-            die "$(t windows_update_plan_invalid)"
-    done
-}
 
 powershell_update_auto() {
     local bash_helper plan_env discovery_log count kb candidate packages boot_entry boot_next
@@ -1105,16 +705,16 @@ powershell_update_auto() {
     fi
     [[ -f "$plan_env" ]] || die "$(t windows_update_discovery_failed)"
 
-    count="$(powershell_plan_value VED_UPDATE_PACKAGE_COUNT "$plan_env")"
+    count="$(windows_plan_value VED_UPDATE_PACKAGE_COUNT "$plan_env")"
     if [[ -z "$count" || "$count" == "0" ]]; then
         info "$(t windows_update_up_to_date)"
         return 0
     fi
 
-    kb="$(powershell_plan_value VED_UPDATE_KB "$plan_env")"
-    candidate="$(powershell_plan_value VED_UPDATE_CANDIDATE_VERSION "$plan_env")"
-    packages="$(powershell_plan_value VED_UPDATE_PACKAGE_NAMES "$plan_env")"
-    powershell_validate_auto_plan "$kb" "$candidate" "$packages"
+    kb="$(windows_plan_value VED_UPDATE_KB "$plan_env")"
+    candidate="$(windows_plan_value VED_UPDATE_CANDIDATE_VERSION "$plan_env")"
+    packages="$(windows_plan_value VED_UPDATE_PACKAGE_NAMES "$plan_env")"
+    windows_validate_auto_plan "$kb" "$candidate" "$packages"
     info "$(t windows_update_found "$kb" "$count")"
     info "$(t windows_update_auto_warning)"
     confirm_key windows_update_auto_confirm 0 || {
@@ -1122,7 +722,7 @@ powershell_update_auto() {
         return 0
     }
 
-    powershell_write_auto_apply "$kb" "$candidate" "$packages"
+    windows_write_auto_apply "$kb" "$candidate" "$packages"
     info "$(t windows_update_apply_ready "$VED_UPDATE_APPLY_SCRIPT")"
     powershell_ensure_boot_entry
     boot_entry="$VED_UPDATE_BOOT_ENTRY"
@@ -1257,11 +857,11 @@ backend_powershell() {
     powershell_prepare_history >/dev/null ||
         die "$(t windows_temp_failed "$script_dir")"
 
-    powershell_mount_partition "$VED_ROOT_PARTITION" "$mount_dir"
+    windows_mount_partition "$VED_ROOT_PARTITION" "$mount_dir"
     VED_WINDOWS_MOUNT="${VED_WINDOWS_MOUNT:-$mount_dir}"
 
     if [[ "$VED_UPDATE_SHOW_STATUS" -eq 1 ]]; then
-        powershell_show_update_status
+        windows_show_update_status
         return 0
     fi
 

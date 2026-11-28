@@ -76,6 +76,7 @@ package_name() {
         debian:qemu) printf '%s' "qemu-system-x86" ;;
         debian:qemu_aarch64) printf '%s' "qemu-system-arm" ;;
         debian:qemu_utils) printf '%s' "qemu-utils" ;;
+        debian:qemu_nbd) printf '%s' "qemu-utils" ;;
         debian:ovmf) printf '%s' "ovmf" ;;
         debian:aavmf) printf '%s' "qemu-efi-aarch64" ;;
         debian:virt_viewer) printf '%s' "virt-viewer" ;;
@@ -87,16 +88,21 @@ package_name() {
         debian:systemd_container) printf '%s' "systemd-container" ;;
         debian:swtpm) printf '%s' "swtpm" ;;
         debian:ntfs_3g) printf '%s' "ntfs-3g" ;;
+        debian:ntfs_format) printf '%s' "ntfs-3g" ;;
         debian:wine) printf '%s' "wine" ;;
         debian:skopeo) printf '%s' "skopeo" ;;
+        debian:wimlib) printf '%s' "wimtools" ;;
+        debian:gdisk) printf '%s' "gdisk" ;;
         debian:http_client) printf '%s' "curl" ;;
         debian:efibootmgr) printf '%s' "efibootmgr" ;;
         debian:tar) printf '%s' "tar" ;;
         debian:zstd) printf '%s' "zstd" ;;
+        debian:iconv) printf '%s' "libc-bin" ;;
 
         fedora:qemu) printf '%s' "qemu-system-x86" ;;
         fedora:qemu_aarch64) printf '%s' "qemu-system-aarch64" ;;
         fedora:qemu_utils) printf '%s' "qemu-img" ;;
+        fedora:qemu_nbd) printf '%s' "qemu-img" ;;
         fedora:ovmf) printf '%s' "edk2-ovmf" ;;
         fedora:aavmf) printf '%s' "edk2-aarch64" ;;
         fedora:virt_viewer) printf '%s' "virt-viewer" ;;
@@ -108,16 +114,21 @@ package_name() {
         fedora:systemd_container) printf '%s' "systemd-container" ;;
         fedora:swtpm) printf '%s' "swtpm" ;;
         fedora:ntfs_3g) printf '%s' "ntfs-3g" ;;
+        fedora:ntfs_format) printf '%s' "ntfs-3g" ;;
         fedora:wine) printf '%s' "wine" ;;
         fedora:skopeo) printf '%s' "skopeo" ;;
+        fedora:wimlib) printf '%s' "wimlib-utils" ;;
+        fedora:gdisk) printf '%s' "gdisk" ;;
         fedora:http_client) printf '%s' "curl" ;;
         fedora:efibootmgr) printf '%s' "efibootmgr" ;;
         fedora:tar) printf '%s' "tar" ;;
         fedora:zstd) printf '%s' "zstd" ;;
+        fedora:iconv) printf '%s' "glibc-common" ;;
 
         arch:qemu) printf '%s' "qemu-full" ;;
         arch:qemu_aarch64) printf '%s' "qemu-full" ;;
         arch:qemu_utils) printf '%s' "qemu-full" ;;
+        arch:qemu_nbd) printf '%s' "qemu-full" ;;
         arch:ovmf) printf '%s' "ovmf" ;;
         arch:aavmf) printf '%s' "edk2-armvirt" ;;
         arch:virt_viewer) printf '%s' "virt-viewer" ;;
@@ -129,16 +140,21 @@ package_name() {
         arch:systemd_container) printf '%s' "systemd" ;;
         arch:swtpm) printf '%s' "swtpm" ;;
         arch:ntfs_3g) printf '%s' "ntfs-3g" ;;
+        arch:ntfs_format) printf '%s' "ntfs-3g" ;;
         arch:wine) printf '%s' "wine" ;;
         arch:skopeo) printf '%s' "skopeo" ;;
+        arch:wimlib) printf '%s' "wimlib" ;;
+        arch:gdisk) printf '%s' "gptfdisk" ;;
         arch:http_client) printf '%s' "curl" ;;
         arch:efibootmgr) printf '%s' "efibootmgr" ;;
         arch:tar) printf '%s' "tar" ;;
         arch:zstd) printf '%s' "zstd" ;;
+        arch:iconv) printf '%s' "glibc" ;;
 
         suse:qemu) printf '%s' "qemu-x86" ;;
         suse:qemu_aarch64) printf '%s' "qemu-arm" ;;
         suse:qemu_utils) printf '%s' "qemu-tools" ;;
+        suse:qemu_nbd) printf '%s' "qemu-tools" ;;
         suse:ovmf) printf '%s' "ovmf" ;;
         suse:aavmf) printf '%s' "qemu-uefi-aarch64" ;;
         suse:virt_viewer) printf '%s' "virt-viewer" ;;
@@ -150,16 +166,21 @@ package_name() {
         suse:systemd_container) printf '%s' "systemd-container" ;;
         suse:swtpm) printf '%s' "swtpm" ;;
         suse:ntfs_3g) printf '%s' "ntfs-3g" ;;
+        suse:ntfs_format) printf '%s' "ntfs-3g" ;;
         suse:wine) printf '%s' "wine" ;;
         suse:skopeo) printf '%s' "skopeo" ;;
+        suse:wimlib) printf '%s' "wimlib" ;;
+        suse:gdisk) printf '%s' "gptfdisk" ;;
         suse:http_client) printf '%s' "curl" ;;
         suse:efibootmgr) printf '%s' "efibootmgr" ;;
         suse:tar) printf '%s' "tar" ;;
         suse:zstd) printf '%s' "zstd" ;;
+        suse:iconv) printf '%s' "glibc" ;;
 
         alpine:qemu) printf '%s' "qemu-system-x86_64" ;;
         alpine:qemu_aarch64) printf '%s' "qemu-system-aarch64" ;;
         alpine:qemu_utils) printf '%s' "qemu-img" ;;
+        alpine:qemu_nbd) printf '%s' "qemu-img" ;;
         alpine:ovmf) printf '%s' "ovmf" ;;
         alpine:aavmf) printf '%s' "qemu-efi-aarch64" ;;
         alpine:virt_viewer) printf '%s' "virt-viewer" ;;
@@ -171,16 +192,21 @@ package_name() {
         alpine:systemd_container) printf '%s' "" ;;
         alpine:swtpm) printf '%s' "swtpm" ;;
         alpine:ntfs_3g) printf '%s' "ntfs-3g" ;;
+        alpine:ntfs_format) printf '%s' "ntfs-3g" ;;
         alpine:wine) printf '%s' "wine" ;;
         alpine:skopeo) printf '%s' "skopeo" ;;
+        alpine:wimlib) printf '%s' "wimlib" ;;
+        alpine:gdisk) printf '%s' "gptfdisk" ;;
         alpine:http_client) printf '%s' "curl" ;;
         alpine:efibootmgr) printf '%s' "efibootmgr" ;;
         alpine:tar) printf '%s' "tar" ;;
         alpine:zstd) printf '%s' "zstd" ;;
+        alpine:iconv) printf '%s' "musl-utils" ;;
 
         void:qemu) printf '%s' "qemu" ;;
         void:qemu_aarch64) printf '%s' "qemu" ;;
         void:qemu_utils) printf '%s' "qemu" ;;
+        void:qemu_nbd) printf '%s' "qemu" ;;
         void:ovmf) printf '%s' "ovmf" ;;
         void:aavmf) printf '%s' "" ;;
         void:virt_viewer) printf '%s' "virt-viewer" ;;
@@ -192,12 +218,16 @@ package_name() {
         void:systemd_container) printf '%s' "" ;;
         void:swtpm) printf '%s' "swtpm" ;;
         void:ntfs_3g) printf '%s' "ntfs-3g" ;;
+        void:ntfs_format) printf '%s' "ntfs-3g" ;;
         void:wine) printf '%s' "wine" ;;
         void:skopeo) printf '%s' "skopeo" ;;
+        void:wimlib) printf '%s' "wimlib" ;;
+        void:gdisk) printf '%s' "gptfdisk" ;;
         void:http_client) printf '%s' "curl" ;;
         void:efibootmgr) printf '%s' "efibootmgr" ;;
         void:tar) printf '%s' "tar" ;;
         void:zstd) printf '%s' "zstd" ;;
+        void:iconv) printf '%s' "glibc" ;;
 
         *) printf '%s' "" ;;
     esac
@@ -210,6 +240,7 @@ logical_present() {
         qemu) have qemu-system-x86_64 ;;
         qemu_aarch64) have qemu-system-aarch64 ;;
         qemu_utils) have qemu-img ;;
+        qemu_nbd) have qemu-nbd ;;
         ovmf) ovmf_available ;;
         aavmf) aavmf_available ;;
         virt_viewer) have remote-viewer || have virt-viewer || have spicy ;;
@@ -220,13 +251,17 @@ logical_present() {
         findutils) have find ;;
         systemd_container) have systemd-nspawn ;;
         skopeo) have skopeo ;;
+        wimlib) have wimlib-imagex || have wimapply ;;
+        gdisk) have sgdisk ;;
         http_client) have curl || have wget ;;
         efibootmgr) have efibootmgr ;;
         tar) have tar ;;
         zstd) have zstd ;;
+        iconv) have iconv ;;
         swtpm) have swtpm ;;
         pwsh) have pwsh || have powershell ;;
         ntfs_3g) have mount.ntfs || grep -qw ntfs3 /proc/filesystems 2>/dev/null ;;
+        ntfs_format) have mkfs.ntfs ;;
         wine) have wine && have wineboot ;;
         *) return 1 ;;
     esac
@@ -294,6 +329,13 @@ ensure_dependencies() {
             required=(skopeo tar util_linux coreutils findutils)
             optional=(zstd xephyr)
             ;;
+        install)
+            required=(util_linux coreutils findutils dosfstools ntfs_3g ntfs_format wimlib http_client efibootmgr)
+            optional=(gdisk)
+            ;;
+        uefi)
+            required=(efibootmgr)
+            ;;
         powershell)
             # pwsh is intentionally NOT auto-installed: most distributions
             # (Fedora included) do not ship it in their default repositories.
@@ -303,13 +345,13 @@ ensure_dependencies() {
                 required+=(wine)
             fi
             if [[ "$VED_UPDATE_VM" -eq 1 ]]; then
-                required+=(http_client qemu_utils dosfstools)
+                required+=(http_client qemu_utils qemu_nbd dosfstools iconv)
                 case "$(uname -m)" in
                     aarch64|arm64) required+=(qemu_aarch64 aavmf) ;;
                     *) required+=(qemu ovmf) ;;
                 esac
             elif [[ "$VED_UPDATE_AUTO" -eq 1 ]]; then
-                required+=(http_client efibootmgr)
+                required+=(http_client efibootmgr iconv)
             fi
             ;;
     esac

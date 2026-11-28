@@ -39,9 +39,11 @@ Backends:
   nspawn                Mount an installed Linux system and run it with systemd-nspawn
   docker                Download an OCI image and run its rootfs with chroot
   powershell            Mount a Windows partition and open pwsh or cmd (no VM)
+  install               Apply a Windows image to a partition with wimlib (no VM)
+  uefi                  Inspect and delete UEFI boot entries with efibootmgr
 
 Common options:
-  -b, --backend NAME    qemu, chroot, nspawn, docker or powershell (default: qemu)
+  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install or uefi (default: qemu)
   -L, --lang CODE       Language code: en, es (default: from the environment)
   -d, --disk DEVICE     Physical disk, for example /dev/nvme0n1
   -i, --image REF       Disk image file (QEMU) or OCI image reference (Docker)
@@ -75,6 +77,28 @@ Common options:
       --windows-write   Mount the Windows partition read-write (default: read-only)
       --windows-ro      Force read-only (useful to override a config file)
       --windows-drive L Drive letter for the partition in pwsh (default: C)
+      --iso PATH|URL    Windows ISO path or direct download URL (install backend)
+      --wim PATH        install.wim / install.esd path (install backend)
+      --target-partition DEV
+                        Target Windows partition (install backend)
+      --edition INDEX|NAME
+                        Windows edition to apply (install backend)
+      --install-user NAME
+                        Create this local administrator at first boot
+      --install-password-file FILE
+                        Read its password from FILE (install backend)
+      --format-target   Wipe and format the target NTFS partition before applying
+      --prepare-disk    Create GPT EFI+MSR+Windows partitions (erases the disk)
+      --no-bcd          Do not create Windows boot files / BCD
+      --apply-mode MODE auto, volume or directory (default: auto)
+      --bcd-sys PATH    Use a local BCD-SYS tool instead of downloading it
+      --install-storage DIR
+                        Directory for the downloaded ISO and BCD-SYS AppImage
+      --boot-entry BootXXXX
+                         Delete this UEFI boot entry (uefi backend; comma-separated list allowed)
+      --delete-windows-entries
+                         Delete all detected Windows Boot Manager entries (uefi backend)
+      --uefi-list        Only list UEFI boot entries (uefi backend)
       --auto            Windows Update: check, download, reboot into Windows,
                         apply the update and reboot back into Linux
       --auto-vm         Windows Update in QEMU/KVM: stage updates, boot a copy of
@@ -173,10 +197,12 @@ Other options:
     [selected_partition]="Selected partition:"
     [partition_missing]="The selected partition does not exist: %s"
     [mounted_disk]="One or more partitions on this disk are mounted:"
+    [windows_mounted_partition]="Windows partition %s is mounted read-write at %s. Unmount it before booting this disk in QEMU/KVM; Linux mounts on the same disk are ignored."
     [no_efi]="No EFI system partition was found on: %s"
     [detected_efi]="Detected EFI system partition:"
     [efi_missing]="The selected EFI partition does not exist: %s"
     [mounting_source]="Mounting the original EFI partition read-only..."
+    [efi_mount_reused]="Reusing the existing EFI mount %s at %s."
     [luks_partition]="Partition %s is a LUKS encrypted partition. Please unlock it first (cryptsetup luksOpen) and use the mapped device."
     [lvm_partition]="Partition %s is an LVM physical volume. Please activate the volume group (vgchange -ay) and use the logical volume device."
     [efi_loaders]="Detected EFI loaders:"
@@ -374,6 +400,7 @@ Other options:
     [windows_mounting]="Mounting the Windows partition..."
     [windows_ready]="Windows partition ready at: %s"
     [windows_mount_failed]="Could not mount the Windows partition: %s"
+    [windows_ntfs_inconsistent]="NTFS on %s is inconsistent (\$MFTMirr does not match \$MFT). First run 'sudo ntfsfix %s' on the Linux host to repair the MFT mirror and clear the dirty flag, then boot Windows and run 'chkdsk C: /f /r' from an elevated prompt. Reboot twice before retrying. VED will not write to a damaged filesystem."
     [windows_temp_failed]="Could not prepare the temporary Windows shell directory: %s"
     [windows_bitlocker]="Partition %s is BitLocker-encrypted. Unlock it first (for example with dislocker) and pass the unlocked device with --partition."
     [windows_ntfs_missing]="Neither ntfs-3g nor kernel ntfs3 support is available. Install ntfs-3g."
@@ -427,13 +454,18 @@ Other options:
     [windows_update_vm_qemu_missing]="QEMU/KVM and qemu-img are required for the virtual-machine Windows Update mode."
     [windows_update_vm_partition_failed]="Could not determine the byte range of the selected Windows partition."
     [windows_update_vm_bootloader_failed]="Could not find the Windows boot loader in the EFI partition of the selected disk."
+    [windows_update_vm_overlay_probe_failed]="Could not inspect the VM result before writing it back. The real Windows partition was not modified."
     [windows_update_vm_creating_overlay]="Creating a QEMU copy-on-write overlay of %s..."
     [windows_update_vm_esp_ready]="Prepared a temporary virtual EFI partition for the VM."
     [windows_update_vm_starting]="Starting Windows in QEMU/KVM. Wait for the update to finish and the VM to shut down..."
+    [windows_update_vm_waiting_shutdown]="The graphics viewer was closed. Waiting for Windows to shut the VM down..."
+    [windows_update_vm_shutdown_timeout]="Timed out waiting for Windows to shut down; stopping the VM."
     [windows_update_vm_no_qemu]="The virtual machine did not finish cleanly."
     [windows_update_vm_merging]="Applying %s changed disk range(s) back to the Windows partition..."
     [windows_update_vm_restoring]="The VM update did not complete; restoring the original Windows partition."
     [windows_update_vm_no_status]="The VM did not write a Windows Update result. The original partition was restored."
+    [windows_update_vm_log_saved]="Saved guest update log to %s for inspection."
+    [windows_update_vm_no_merge]="VM result was not successful (%s); the real Windows partition was not modified."
     [windows_update_vm_failed]="Automatic Windows Update in QEMU/KVM failed. The host was not rebooted."
     [windows_update_vm_success]="Automatic Windows Update in QEMU/KVM completed. The Linux host was not rebooted."
     [windows_update_status_title]="Last automatic Windows Update result:"
@@ -442,4 +474,128 @@ Other options:
     [wine_prefix_failed]="The Wine prefix could not be initialized; cmd may not start."
     [cmd_shell]="Opening an interactive cmd prompt (Wine). The Windows partition is drive W:."
     [cmd_command]="Running cmd command: %s"
+
+    [backend_install]="Install Windows on a disk partition (wimlib, no VM)"
+    [backend_uefi]="Inspect and delete UEFI boot entries (efibootmgr)"
+    [install_select_disk]="Which disk do you want to install Windows on?"
+    [install_disk_warning]="WARNING: the selected partition will be overwritten. Back up your data first."
+    [install_select_partition]="Which partition should receive Windows?"
+    [install_select_esp]="Which EFI system partition should receive the boot files?"
+    [install_no_partitions]="No partitions were found on %s. A GPT layout will be created instead."
+    [install_prepare_option]="Create a new GPT layout (EFI + MSR + Windows) and erase the disk"
+    [install_preparing_partitions]="Preparing GPT partitions on %s..."
+    [install_wiping_disk]="Wiping filesystem signatures on %s..."
+    [install_creating_partitions]="Creating GPT partitions on %s..."
+    [install_refresh_partitions]="Refreshing the partition table on %s..."
+    [install_partitions_ready]="Prepared EFI partition %s and Windows partition %s."
+    [install_select_source]="Where should the Windows image come from?"
+    [install_source_local_iso]="A local Windows ISO file"
+    [install_source_url]="Download a Windows ISO from a URL"
+    [install_source_wim]="A local install.wim / install.esd file"
+    [install_source_cached]="Use already downloaded ISO: %s"
+    [install_format_target_prompt]="Format the target partition before applying the image? [Y/n]: "
+    [install_iso_prompt]="Windows ISO path: "
+    [install_url_prompt]="Direct ISO download URL: "
+    [install_wim_prompt]="install.wim or install.esd path: "
+    [install_source_missing]="No Windows ISO, URL or WIM file was specified."
+    [install_source_conflict]="Use either --iso or --wim, not both."
+    [install_iso_missing]="The Windows ISO does not exist or is not readable: %s"
+    [install_iso_cached]="Using the downloaded Windows ISO: %s"
+    [install_reuse_cached]="Reuse the previously downloaded ISO %s? [Y/n]: "
+    [install_redownloading]="Deleting the cached ISO and downloading it again: %s"
+    [install_resuming_download]="Resuming the interrupted download: %s"
+    [install_cached_url_changed]="The cached file %s was downloaded from a different URL."
+    [install_mounting_iso]="Mounting the Windows ISO read-only..."
+    [install_wim_in_iso_missing]="No sources/install.wim or sources/install.esd was found in: %s"
+    [install_wim_missing_file]="The WIM/ESD file does not exist or is not readable: %s"
+    [install_wimlib_missing]="wimlib-imagex (or wimapply) is required to install Windows from Linux."
+    [install_wiminfo_failed]="Could not read the Windows images in: %s"
+    [install_no_editions]="No Windows editions were found in: %s"
+    [install_editions]="Available Windows editions:"
+    [install_edition_prompt]="Which edition do you want to install? [1]: "
+    [install_edition_selected]="Selected Windows edition: %s"
+    [install_edition_invalid]="Invalid Windows edition: %s"
+    [install_apply_mode_invalid]="Invalid WIM apply mode: %s (use auto, volume or directory)"
+    [install_edition_label]="Edition: %s"
+    [install_source_label]="Windows image: %s"
+    [install_target_label]="Target partition: %s"
+    [install_bcd_label]="Boot files (BCD): %s"
+    [install_system_disk_refused]="Refusing to repartition the running system disk: %s"
+    [install_target_mounted]="The Windows target partition %s is mounted at %s; unmount it first."
+    [install_esp_reused]="Reusing the existing EFI mount %s at %s."
+    [install_esp_readonly]="The EFI mount %s is read-only; remount it read-write first."
+    [install_select_disk_prompt]="Select the target disk [1]: "
+    [install_select_partition_prompt]="Select the Windows partition [1]: "
+    [install_select_esp_prompt]="Select the EFI partition [1]: "
+    [install_partition_wrong_disk]="Partition %s does not belong to disk %s."
+    [install_target_not_ntfs]="Partition %s has filesystem %s; format it with --format-target first."
+    [install_esp_not_fat]="EFI partition %s has filesystem %s; format it with --format-target first."
+    [install_formatting_target]="Formatting the target partition %s as NTFS..."
+    [install_formatting_esp]="Formatting the EFI partition %s as FAT32..."
+    [install_ntfs_volume_unavailable]="wimlib was built without libntfs-3g; applying to a mounted directory instead (NTFS ACLs and junctions may be lost)."
+    [install_applying]="Applying Windows image: %s"
+    [install_apply_command]="Running wimlib apply command:"
+    [install_target_mount_failed]="Could not mount the Windows partition %s read-write."
+    [install_windows_dir_missing]="The applied image has no Windows directory at: %s"
+    [install_mounting_esp]="Mounting the EFI system partition %s..."
+    [install_bcd_running]="Rebuilding the Windows BCD store (removing stale Windows 10/11 entries)..."
+    [install_bcd_command]="Running BCD command:"
+    [install_bcd_missing]="BCD-SYS did not create EFI/Microsoft/Boot/BCD; the disk may not boot."
+    [install_bcd_retry_with_esp]="BCD-SYS could not find the EFI partition automatically; retrying with the selected partition."
+    [install_bcd_failed]="BCD-SYS failed to configure the Windows boot files."
+    [install_boot_entry_dry_run]="A Windows Boot Manager UEFI entry would be created if none exists."
+    [install_boot_entry_found]="Windows Boot Manager UEFI entry already registered: %s"
+    [install_boot_entry_create]="Creating the Windows Boot Manager UEFI entry..."
+    [install_boot_entry_created]="Created Windows Boot Manager UEFI entry %s."
+    [install_boot_entry_failed]="Could not create the Windows Boot Manager UEFI entry: %s"
+    [install_boot_order_failed]="The UEFI BootOrder could not be updated; use 'ved -b uefi' if needed."
+    [install_bcd_skipped]="Boot file creation was skipped (--no-bcd)."
+    [install_bcd_sys_missing]="BCD-SYS was not found or is not executable: %s"
+    [install_bcd_extract_failed]="Could not download or extract the BCD-SYS AppImage."
+    [install_http_missing]="curl or wget is required to download a Windows ISO or BCD-SYS."
+    [install_downloading]="Downloading %s..."
+    [install_download_failed]="Could not download: %s"
+    [install_drying_download]="Dry run: would download %s"
+    [install_cache_failed]="Could not create the download directory: %s"
+    [install_unattend_failed]="Could not write the unattend.xml file in: %s"
+    [install_password_prompt]="Password for the first Windows administrator (leave empty to ask at first boot): "
+    [install_done]="Windows image applied to %s."
+    [install_next_hint]="Boot the target computer in UEFI mode and select this disk to finish Windows setup."
+    [install_stale_entry_hint]="If an old Windows Boot Manager entry boots into recovery, run: ved -b uefi --delete-windows-entries"
+    [install_after_title]="Installation finished. What should happen next?"
+    [install_after_reboot]="Reboot the machine now"
+    [install_after_qemu]="Boot this disk with QEMU/KVM to finish Windows setup"
+    [install_after_none]="Nothing (return to the shell)"
+    [install_after_prompt]="Option [0]: "
+    [install_reboot_confirm]="Reboot the machine now? The current session will be interrupted. [y/N]: "
+    [install_qemu_starting]="Starting QEMU/KVM with the installed disk..."
+
+    # UEFI boot entry manager
+    [uefi_unavailable]="UEFI firmware is not available (/sys/firmware/efi is missing)."
+    [uefi_efibootmgr_missing]="The efibootmgr command is required to manage UEFI boot entries."
+    [uefi_list_failed]="Could not read the UEFI boot entries with efibootmgr."
+    [uefi_no_entries]="No UEFI boot entries were found."
+    [uefi_entries_title]="UEFI boot entries:"
+    [uefi_active_legend]="The '*' marker means the entry is active."
+    [uefi_windows_tag]="Windows"
+    [uefi_entries_label]="UEFI entries to delete:"
+    [uefi_windows_label]="Delete all Windows entries:"
+    [uefi_actions_title]="What do you want to do?"
+    [uefi_delete_one]="Delete one or more entries"
+    [uefi_delete_windows]="Delete all detected Windows Boot Manager entries"
+    [uefi_cancel]="Exit without changes"
+    [uefi_action_prompt]="Option [0]: "
+    [uefi_entry_prompt]="Entry number or BootXXXX (comma-separated, q to cancel): "
+    [uefi_entry_invalid]="Invalid UEFI boot entry: %s"
+    [uefi_entry_not_found]="UEFI boot entry not found: %s"
+    [uefi_list_conflict]="--uefi-list cannot be combined with a delete option."
+    [uefi_action_required]="Select an entry with --boot-entry, use --delete-windows-entries, --uefi-list, or run interactively."
+    [uefi_nothing_selected]="No UEFI boot entries selected."
+    [uefi_delete_summary]="The following UEFI boot entries will be deleted: %s"
+    [uefi_delete_confirm]="Delete these UEFI boot entries? [y/N]: "
+    [uefi_deleting]="Deleting UEFI boot entry %s..."
+    [uefi_delete_failed]="Could not delete UEFI boot entry %s."
+    [uefi_done]="UEFI boot entries deleted."
+    [confirm_install]="WARNING: this overwrites the target partition. Continue? [y/N]: "
+    [confirm_prepare]="WARNING: this ERASES the whole selected disk and creates new partitions. Continue? [y/N]: "
 )

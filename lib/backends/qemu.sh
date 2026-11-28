@@ -1,3 +1,6 @@
+# Repeated here so standalone ShellCheck runs see the cross-file state.
+: "${VED_UPDATE_VM:=0}"
+
 qemu_escape() {
     printf '%s' "${1//,/,,}"
 }
@@ -115,7 +118,7 @@ qemu_prepare() {
         detect_guest_os
     else
         select_disk
-        assert_unmounted "$VED_DISK"
+        assert_disk_usable_for_vm "$VED_DISK"
         detect_efi_partition
         select_efi_loader
         detect_guest_os
@@ -421,6 +424,23 @@ qemu_show_log_tail() {
     fi
 }
 
+# In automatic VM mode the viewer may close long before the guest finishes DISM.
+# Closing it must not power off the VM: wait for the guest's own shutdown instead.
+qemu_wait_update_shutdown() {
+    local waited=0
+
+    info "$(t windows_update_vm_waiting_shutdown)"
+    while kill -0 "$VED_QEMU_PID" 2>/dev/null; do
+        sleep 2
+        waited=$((waited + 2))
+        if ((waited >= 3600)); then
+            warn "$(t windows_update_vm_shutdown_timeout)"
+            kill "$VED_QEMU_PID" 2>/dev/null || true
+            break
+        fi
+    done
+}
+
 qemu_attempt() {
     local mode="$1"
     local node="$2"
@@ -508,7 +528,9 @@ qemu_attempt() {
 
     display_launch_viewer "$mode"
 
-    if [[ -n "$VED_QEMU_PID" ]] && kill -0 "$VED_QEMU_PID" 2>/dev/null; then
+    if [[ "$VED_UPDATE_VM" -eq 1 ]]; then
+        qemu_wait_update_shutdown
+    elif [[ -n "$VED_QEMU_PID" ]] && kill -0 "$VED_QEMU_PID" 2>/dev/null; then
         kill "$VED_QEMU_PID" 2>/dev/null || true
     fi
     wait "$VED_QEMU_PID" 2>/dev/null || true

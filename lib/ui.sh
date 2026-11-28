@@ -22,6 +22,9 @@ confirm_key() {
     local default_yes="${2:-0}"
     local default answer
 
+    shift
+    if (($# > 0)); then shift; fi
+
     if [[ "$VED_ASSUME_YES" -eq 1 ]]; then
         return 0
     fi
@@ -32,7 +35,7 @@ confirm_key() {
         default="n"
     fi
 
-    answer="$(ask "$(t "$key")" "$default")"
+    answer="$(ask "$(t "$key" "$@")" "$default")"
     case "${answer,,}" in
         y|yes|s|si|sí) return 0 ;;
         *) return 1 ;;
@@ -58,6 +61,8 @@ select_backend() {
     printf '  3) %s\n' "$(t backend_nspawn)"
     printf '  4) %s\n' "$(t backend_powershell)"
     printf '  5) %s\n' "$(t backend_docker)"
+    printf '  6) %s\n' "$(t backend_install)"
+    printf '  7) %s\n' "$(t backend_uefi)"
     echo
 
     option="$(ask "$(t select_backend_prompt)" "1")"
@@ -67,6 +72,8 @@ select_backend() {
         3) VED_BACKEND="nspawn" ;;
         4) VED_BACKEND="powershell" ;;
         5) VED_BACKEND="docker" ;;
+        6) VED_BACKEND="install" ;;
+        7) VED_BACKEND="uefi" ;;
         *) die "$(t invalid_option)" ;;
     esac
     VED_BACKEND_SET=1
@@ -105,6 +112,204 @@ select_shell() {
         *) die "$(t invalid_option)" ;;
     esac
     VED_SHELL_SET=1
+}
+
+select_install_disk() {
+    local -a disks=()
+    local disk_info option index
+
+    mapfile -t disks < <(list_disks)
+    ((${#disks[@]} > 0)) || die "$(t no_disks)"
+
+    echo
+    info "$(t install_select_disk)"
+    echo
+    for index in "${!disks[@]}"; do
+        disk_info="$(lsblk -dnpo SIZE,MODEL,TRAN,RM "${disks[$index]}" 2>/dev/null | tr -s ' ' || true)"
+        printf '  %d) %s - %s\n' "$((index + 1))" "${disks[$index]}" "$disk_info"
+    done
+    echo
+    info "$(t install_disk_warning)"
+
+    while true; do
+        option="$(ask "$(t install_select_disk_prompt)" "1")"
+        if [[ "$option" =~ ^[0-9]+$ ]] &&
+            ((option >= 1 && option <= ${#disks[@]})); then
+            VED_DISK="${disks[$((option - 1))]}"
+            break
+        fi
+        warn "$(t invalid_selection)"
+    done
+
+    info "$(t selected_disk)"
+    printf '  %s\n' "$VED_DISK"
+}
+
+select_install_partition() {
+    local -a partitions=()
+    local part info_line option index
+
+    [[ -b "$VED_DISK" ]] || die "$(t disk_missing "$VED_DISK")"
+
+    while read -r part _; do
+        partitions+=("$part")
+    done < <(lsblk -nrpo NAME,TYPE "$VED_DISK" 2>/dev/null | awk '$2 == "part" {print $1, $2}')
+
+    if ((${#partitions[@]} == 0)); then
+        info "$(t install_no_partitions "$VED_DISK")"
+        VED_INSTALL_PREPARE=1
+        return
+    fi
+
+    echo
+    info "$(t install_select_partition)"
+    echo
+    for index in "${!partitions[@]}"; do
+        part="${partitions[$index]}"
+        info_line="$(lsblk -dnpo SIZE,FSTYPE,LABEL "$part" 2>/dev/null | tr -s ' ' || true)"
+        printf '  %d) %s - %s\n' "$((index + 1))" "$part" "$info_line"
+    done
+    echo
+    printf '  0) %s\n' "$(t install_prepare_option)"
+    echo
+
+    while true; do
+        option="$(ask "$(t install_select_partition_prompt)" "1")"
+        if [[ "$option" =~ ^[0-9]+$ ]] &&
+            ((option >= 0 && option <= ${#partitions[@]})); then
+            break
+        fi
+        warn "$(t invalid_selection)"
+    done
+
+    if ((option == 0)); then
+        VED_INSTALL_PREPARE=1
+        return
+    fi
+
+    VED_INSTALL_PARTITION="${partitions[$((option - 1))]}"
+    info "$(t selected_partition)"
+    printf '  %s\n' "$VED_INSTALL_PARTITION"
+}
+
+select_install_esp() {
+    local esp_guid="c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+    local -a candidates=()
+    local part fstype parttype option index
+
+    [[ -b "$VED_DISK" ]] || return 0
+
+    while read -r part fstype parttype; do
+        if [[ "${parttype,,}" == "$esp_guid" || "${fstype,,}" == vfat ||
+              "${fstype,,}" == fat32 ]]; then
+            candidates+=("$part")
+        fi
+    done < <(lsblk -nrpo NAME,FSTYPE,PARTTYPE "$VED_DISK" 2>/dev/null)
+
+    ((${#candidates[@]} > 0)) || return 0
+
+    if ((${#candidates[@]} == 1)); then
+        VED_ESP="${candidates[0]}"
+        info "$(t detected_efi)"
+        printf '  %s\n' "$VED_ESP"
+        return
+    fi
+
+    echo
+    info "$(t install_select_esp)"
+    echo
+    for index in "${!candidates[@]}"; do
+        printf '  %d) %s\n' "$((index + 1))" "${candidates[$index]}"
+    done
+    echo
+
+    while true; do
+        option="$(ask "$(t install_select_esp_prompt)" "1")"
+        if [[ "$option" =~ ^[0-9]+$ ]] &&
+            ((option >= 1 && option <= ${#candidates[@]})); then
+            VED_ESP="${candidates[$((option - 1))]}"
+            break
+        fi
+        warn "$(t invalid_selection)"
+    done
+
+    info "$(t detected_efi)"
+    printf '  %s\n' "$VED_ESP"
+}
+
+select_install_source() {
+    local option source cached_dir local_option iso_option wim_option
+    local -a cached=()
+
+    cached_dir="$(install_cache_dir)"
+    if [[ -d "$cached_dir" ]]; then
+        while IFS= read -r source; do
+            [[ -s "$source" ]] && cached+=("$source")
+        done < <(find "$cached_dir" -maxdepth 1 -type f -iname '*.iso' -print 2>/dev/null | sort)
+    fi
+
+    echo
+    info "$(t install_select_source)"
+    if ((${#cached[@]} > 0)); then
+        local index=1
+        for source in "${cached[@]}"; do
+            printf '  %d) %s\n' "$index" "$(t install_source_cached "$source")"
+            index=$((index + 1))
+        done
+        local_option=$index
+        iso_option=$((index + 1))
+        wim_option=$((index + 2))
+        printf '  %d) %s\n' "$local_option" "$(t install_source_local_iso)"
+        printf '  %d) %s\n' "$iso_option" "$(t install_source_url)"
+        printf '  %d) %s\n' "$wim_option" "$(t install_source_wim)"
+        echo
+
+        option="$(ask "$(t select_backend_prompt)" "1")"
+        if [[ "$option" =~ ^[0-9]+$ ]] &&
+            ((option >= 1 && option < local_option)); then
+            VED_INSTALL_SOURCE="${cached[$((option - 1))]}"
+        elif [[ "$option" == "$local_option" ]]; then
+            source="$(ask "$(t install_iso_prompt)" "")"
+            [[ -n "$source" ]] || die "$(t install_source_missing)"
+            VED_INSTALL_SOURCE="$source"
+        elif [[ "$option" == "$iso_option" ]]; then
+            source="$(ask "$(t install_url_prompt)" "")"
+            [[ -n "$source" ]] || die "$(t install_source_missing)"
+            VED_INSTALL_SOURCE="$source"
+        elif [[ "$option" == "$wim_option" ]]; then
+            source="$(ask "$(t install_wim_prompt)" "")"
+            [[ -n "$source" ]] || die "$(t install_source_missing)"
+            VED_INSTALL_WIM="$source"
+        else
+            die "$(t invalid_option)"
+        fi
+        return 0
+    fi
+
+    printf '  1) %s\n' "$(t install_source_local_iso)"
+    printf '  2) %s\n' "$(t install_source_url)"
+    printf '  3) %s\n' "$(t install_source_wim)"
+    echo
+
+    option="$(ask "$(t select_backend_prompt)" "1")"
+    case "$option" in
+        1)
+            source="$(ask "$(t install_iso_prompt)" "")"
+            [[ -n "$source" ]] || die "$(t install_source_missing)"
+            VED_INSTALL_SOURCE="$source"
+            ;;
+        2)
+            source="$(ask "$(t install_url_prompt)" "")"
+            [[ -n "$source" ]] || die "$(t install_source_missing)"
+            VED_INSTALL_SOURCE="$source"
+            ;;
+        3)
+            source="$(ask "$(t install_wim_prompt)" "")"
+            [[ -n "$source" ]] || die "$(t install_source_missing)"
+            VED_INSTALL_WIM="$source"
+            ;;
+        *) die "$(t invalid_option)" ;;
+    esac
 }
 
 accel_text() {
@@ -296,6 +501,30 @@ show_configuration() {
             msg windows_access_label "$(t windows_rw_value)"
         else
             msg windows_access_label "$(t windows_ro_value)"
+        fi
+    fi
+    if [[ "$VED_BACKEND" == "uefi" ]]; then
+        if [[ -n "$VED_BOOT_ENTRY" ]]; then
+            msg uefi_entries_label "$VED_BOOT_ENTRY"
+        fi
+        if [[ "$VED_UEFI_DELETE_WINDOWS" -eq 1 ]]; then
+            msg uefi_windows_label "$(t value_enabled)"
+        fi
+    fi
+    if [[ "$VED_BACKEND" == "install" ]]; then
+        if [[ -n "$VED_INSTALL_WIM" ]]; then
+            msg install_source_label "$VED_INSTALL_WIM"
+        else
+            msg install_source_label "${VED_INSTALL_SOURCE:-}"
+        fi
+        if [[ -n "$VED_INSTALL_EDITION" ]]; then
+            msg install_edition_label "$VED_INSTALL_EDITION"
+        fi
+        msg install_target_label "${VED_INSTALL_PARTITION:-}"
+        if [[ "$VED_INSTALL_NO_BCD" -eq 1 ]]; then
+            msg install_bcd_label "$(t value_disabled)"
+        else
+            msg install_bcd_label "$(t value_enabled)"
         fi
     fi
     if [[ -n "$VED_IMAGE" ]]; then

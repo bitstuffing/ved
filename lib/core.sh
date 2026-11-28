@@ -61,6 +61,34 @@ VED_UPDATE_VM="${VED_UPDATE_VM:-0}"
 VED_UPDATE_BOOT_ENTRY=""
 VED_CREATE_WIN_BOOT_ENTRY=0
 VED_CREATED_WIN_BOOT_ENTRY=""
+
+# Windows installation from Linux (wimlib backend, no QEMU/KVM)
+VED_INSTALL_SOURCE="${VED_INSTALL_SOURCE:-}"
+VED_INSTALL_WIM="${VED_INSTALL_WIM:-}"
+VED_INSTALL_PARTITION="${VED_INSTALL_PARTITION:-}"
+VED_INSTALL_EDITION="${VED_INSTALL_EDITION:-}"
+VED_INSTALL_USER="${VED_INSTALL_USER:-}"
+VED_INSTALL_STORAGE="${VED_INSTALL_STORAGE:-}"
+VED_INSTALL_BCD_SYS="${VED_INSTALL_BCD_SYS:-}"
+VED_INSTALL_PASSWORD_FILE="${VED_INSTALL_PASSWORD_FILE:-}"
+VED_INSTALL_FORMAT="${VED_INSTALL_FORMAT:-0}"
+VED_INSTALL_PREPARE="${VED_INSTALL_PREPARE:-0}"
+VED_INSTALL_NO_BCD="${VED_INSTALL_NO_BCD:-0}"
+VED_INSTALL_APPLY_MODE="${VED_INSTALL_APPLY_MODE:-auto}"
+VED_INSTALL_CACHE=""
+VED_INSTALL_ISO_MOUNT=""
+VED_INSTALL_TARGET_MOUNT=""
+VED_INSTALL_ESP_MOUNT=""
+VED_INSTALL_WIM_PATH=""
+VED_INSTALL_IMAGE_INDEX=""
+VED_INSTALL_IMAGE_NAME=""
+VED_INSTALL_APPLY_ACTUAL=""
+
+# UEFI boot entry manager (efibootmgr backend)
+VED_BOOT_ENTRY="${VED_BOOT_ENTRY:-}"
+VED_UEFI_DELETE_WINDOWS="${VED_UEFI_DELETE_WINDOWS:-0}"
+VED_UEFI_LIST_ONLY="${VED_UEFI_LIST_ONLY:-0}"
+
 VED_GRAPHICAL="${VED_GRAPHICAL:-0}"
 VED_BOOT="${VED_BOOT:-0}"
 VED_SESSION="${VED_SESSION:-auto}"
@@ -132,6 +160,7 @@ VED_RUN_DIR=""
 VED_RUN_ID=""
 VED_VM_DIR=""
 VED_SOURCE_MOUNT=""
+VED_SOURCE_MOUNT_EXTERNAL=0
 VED_COPY_MOUNT=""
 VED_CHROOT_DIR=""
 VED_GUEST_XAUTHORITY=""
@@ -383,7 +412,7 @@ ensure_root() {
 
     info "$(t rerun_sudo)"
     exec sudo \
-        --preserve-env=DISPLAY,WAYLAND_DISPLAY,XAUTHORITY,XDG_RUNTIME_DIR,XDG_SESSION_TYPE,DBUS_SESSION_BUS_ADDRESS,VED_LANG,LANG,LC_ALL,LC_MESSAGES,VED_BACKEND,VED_CONFIG,VED_ASSUME_YES,VED_VERBOSE,VED_NO_INSTALL,VED_KEEP_TEMP,VED_SHELL,VED_SHELL_SET,VED_WINDOWS_WRITE,VED_WINDOWS_DRIVE,VED_WINDOWS_WRITE_SET,VED_UPDATE_AUTO,VED_UPDATE_KB,VED_UPDATE_SHOW_STATUS,VED_UPDATE_VM,VED_IMAGE,VED_DOCKER_STORAGE,VED_DOCKER_RESET,VED_DOCKER_LIST,VED_DOCKER_PRUNE \
+        --preserve-env=DISPLAY,WAYLAND_DISPLAY,XAUTHORITY,XDG_RUNTIME_DIR,XDG_SESSION_TYPE,DBUS_SESSION_BUS_ADDRESS,VED_LANG,LANG,LC_ALL,LC_MESSAGES,VED_BACKEND,VED_CONFIG,VED_ASSUME_YES,VED_VERBOSE,VED_NO_INSTALL,VED_KEEP_TEMP,VED_SHELL,VED_SHELL_SET,VED_WINDOWS_WRITE,VED_WINDOWS_DRIVE,VED_WINDOWS_WRITE_SET,VED_UPDATE_AUTO,VED_UPDATE_KB,VED_UPDATE_SHOW_STATUS,VED_UPDATE_VM,VED_IMAGE,VED_ESP,VED_DOCKER_STORAGE,VED_DOCKER_RESET,VED_DOCKER_LIST,VED_DOCKER_PRUNE,VED_INSTALL_SOURCE,VED_INSTALL_WIM,VED_INSTALL_PARTITION,VED_INSTALL_EDITION,VED_INSTALL_USER,VED_INSTALL_STORAGE,VED_INSTALL_BCD_SYS,VED_INSTALL_PASSWORD_FILE,VED_INSTALL_FORMAT,VED_INSTALL_PREPARE,VED_INSTALL_NO_BCD,VED_INSTALL_APPLY_MODE,VED_BOOT_ENTRY,VED_UEFI_DELETE_WINDOWS,VED_UEFI_LIST_ONLY \
         -- "$VED_MAIN" "$@"
 }
 
@@ -555,6 +584,14 @@ preload_config() {
     VED_CONFIG="$config"
 }
 
+normalize_boot_entry() {
+    local value="${1^^}"
+
+    value="${value#BOOT}"
+    [[ "$value" =~ ^[0-9A-F]{4}$ ]] || return 1
+    printf 'Boot%s' "$value"
+}
+
 parse_cli() {
     local arg
     while (($#)); do
@@ -710,6 +747,19 @@ parse_cli() {
             --no-boot-menu)
                 VED_BOOT_MENU=0
                 ;;
+            --boot-entry|--delete-boot-entry)
+                VED_BOOT_ENTRY="${2:-}"
+                shift
+                ;;
+            --boot-entry=*|--delete-boot-entry=*)
+                VED_BOOT_ENTRY="${arg#*=}"
+                ;;
+            --delete-windows-entries|--delete-windows-boot-entries)
+                VED_UEFI_DELETE_WINDOWS=1
+                ;;
+            --uefi-list|--list-boot-entries)
+                VED_UEFI_LIST_ONLY=1
+                ;;
             --network)
                 VED_NETWORK="${2:-}"
                 shift
@@ -777,6 +827,78 @@ parse_cli() {
                 ;;
             --windows-drive=*)
                 VED_WINDOWS_DRIVE="${arg#--windows-drive=}"
+                ;;
+            --iso|--install-iso)
+                VED_INSTALL_SOURCE="${2:-}"
+                shift
+                ;;
+            --iso=*|--install-iso=*)
+                VED_INSTALL_SOURCE="${arg#*=}"
+                ;;
+            --wim|--install-wim)
+                VED_INSTALL_WIM="${2:-}"
+                shift
+                ;;
+            --wim=*|--install-wim=*)
+                VED_INSTALL_WIM="${arg#*=}"
+                ;;
+            --target-partition|--install-partition)
+                VED_INSTALL_PARTITION="${2:-}"
+                shift
+                ;;
+            --target-partition=*|--install-partition=*)
+                VED_INSTALL_PARTITION="${arg#*=}"
+                ;;
+            --edition|--install-edition)
+                VED_INSTALL_EDITION="${2:-}"
+                shift
+                ;;
+            --edition=*|--install-edition=*)
+                VED_INSTALL_EDITION="${arg#*=}"
+                ;;
+            --install-user)
+                VED_INSTALL_USER="${2:-}"
+                shift
+                ;;
+            --install-user=*)
+                VED_INSTALL_USER="${arg#*=}"
+                ;;
+            --install-password-file)
+                VED_INSTALL_PASSWORD_FILE="${2:-}"
+                shift
+                ;;
+            --install-password-file=*)
+                VED_INSTALL_PASSWORD_FILE="${arg#*=}"
+                ;;
+            --install-storage)
+                VED_INSTALL_STORAGE="${2:-}"
+                shift
+                ;;
+            --install-storage=*)
+                VED_INSTALL_STORAGE="${arg#*=}"
+                ;;
+            --bcd-sys)
+                VED_INSTALL_BCD_SYS="${2:-}"
+                shift
+                ;;
+            --bcd-sys=*)
+                VED_INSTALL_BCD_SYS="${arg#*=}"
+                ;;
+            --format-target)
+                VED_INSTALL_FORMAT=1
+                ;;
+            --prepare-disk)
+                VED_INSTALL_PREPARE=1
+                ;;
+            --no-bcd)
+                VED_INSTALL_NO_BCD=1
+                ;;
+            --apply-mode)
+                VED_INSTALL_APPLY_MODE="${2:-}"
+                shift
+                ;;
+            --apply-mode=*)
+                VED_INSTALL_APPLY_MODE="${arg#*=}"
                 ;;
             --auto)
                 VED_UPDATE_AUTO=1
@@ -878,9 +1000,11 @@ parse_cli() {
     done
 
     case "${VED_BACKEND,,}" in
-        qemu|chroot|nspawn|docker) VED_BACKEND="${VED_BACKEND,,}" ;;
+        qemu|chroot|nspawn|docker|install|uefi) VED_BACKEND="${VED_BACKEND,,}" ;;
         oci|docker-image) VED_BACKEND="docker" ;;
         powershell|pwsh|windows) VED_BACKEND="powershell" ;;
+        install-windows|windows-install|wininstall|wintogo) VED_BACKEND="install" ;;
+        efi|efibootmgr|boot-manager|bootmanager) VED_BACKEND="uefi" ;;
         *) die "$(t backend_invalid "$VED_BACKEND")" ;;
     esac
 
@@ -933,6 +1057,41 @@ parse_cli() {
         die "$(t windows_drive_invalid "$VED_WINDOWS_DRIVE")"
     fi
     VED_WINDOWS_DRIVE="${VED_WINDOWS_DRIVE^^}"
+
+    if [[ -n "$VED_INSTALL_SOURCE" && -n "$VED_INSTALL_WIM" ]]; then
+        die "$(t install_source_conflict)"
+    fi
+
+    case "${VED_INSTALL_APPLY_MODE,,}" in
+        auto|volume|directory) VED_INSTALL_APPLY_MODE="${VED_INSTALL_APPLY_MODE,,}" ;;
+        *) die "$(t install_apply_mode_invalid "$VED_INSTALL_APPLY_MODE")" ;;
+    esac
+
+    if [[ -n "$VED_INSTALL_EDITION" &&
+          ( "$VED_INSTALL_EDITION" == */* || "$VED_INSTALL_EDITION" == *\\* ||
+            "$VED_INSTALL_EDITION" == *$'\n'* ) ]]; then
+        die "$(t install_edition_invalid "$VED_INSTALL_EDITION")"
+    fi
+
+    if [[ "$VED_UEFI_LIST_ONLY" -eq 1 &&
+          ( -n "$VED_BOOT_ENTRY" || "$VED_UEFI_DELETE_WINDOWS" -eq 1 ) ]]; then
+        die "$(t uefi_list_conflict)"
+    fi
+    if [[ -n "$VED_BOOT_ENTRY" ]]; then
+        local -a normalized_entries=() requested_entries=()
+        local entry entry_id
+        IFS=',' read -r -a requested_entries <<<"$VED_BOOT_ENTRY"
+        for entry in "${requested_entries[@]}"; do
+            entry="${entry//[[:space:]]/}"
+            [[ -n "$entry" ]] || continue
+            entry_id="$(normalize_boot_entry "$entry")" ||
+                die "$(t uefi_entry_invalid "$entry")"
+            normalized_entries+=("$entry_id")
+        done
+        ((${#normalized_entries[@]} > 0)) ||
+            die "$(t uefi_entry_invalid "$VED_BOOT_ENTRY")"
+        VED_BOOT_ENTRY="$(IFS=,; printf '%s' "${normalized_entries[*]}")"
+    fi
 
     if [[ -n "$VED_UPDATE_KB" && ! "$VED_UPDATE_KB" =~ ^(KB[0-9]{4,})(,KB[0-9]{4,})*$ ]]; then
         die "$(t windows_update_kb_invalid "$VED_UPDATE_KB")"
@@ -1028,11 +1187,43 @@ ved_main() {
         select_backend
         run_args+=(--backend "$VED_BACKEND")
 
-        if [[ "$VED_BACKEND" != "docker" &&
-              -z "$VED_DISK" && -z "$VED_ROOT_PARTITION" ]]; then
+        if [[ "$VED_BACKEND" != "docker" && "$VED_BACKEND" != "install" &&
+              "$VED_BACKEND" != "uefi" && -z "$VED_DISK" &&
+              -z "$VED_ROOT_PARTITION" ]]; then
             select_disk
             run_args+=(--disk "$VED_DISK")
         fi
+    fi
+
+    if [[ "$VED_BACKEND" == "install" && -t 0 ]]; then
+        if [[ -z "$VED_DISK" ]]; then
+            select_install_disk
+            run_args+=(--disk "$VED_DISK")
+        fi
+        if [[ "$VED_INSTALL_PREPARE" -eq 0 ]]; then
+            if [[ -z "$VED_INSTALL_PARTITION" ]]; then
+                select_install_partition
+                run_args+=(--target-partition "$VED_INSTALL_PARTITION")
+            fi
+            if [[ -z "$VED_ESP" ]]; then
+                select_install_esp
+                run_args+=(--esp "$VED_ESP")
+            fi
+            if [[ "$VED_INSTALL_FORMAT" -eq 0 ]] &&
+                confirm_key install_format_target_prompt 1; then
+                VED_INSTALL_FORMAT=1
+            fi
+        fi
+        [[ "$VED_INSTALL_FORMAT" -eq 0 ]] || run_args+=(--format-target)
+        if [[ -z "$VED_INSTALL_SOURCE" && -z "$VED_INSTALL_WIM" ]]; then
+            select_install_source
+            if [[ -n "$VED_INSTALL_SOURCE" ]]; then
+                run_args+=(--iso "$VED_INSTALL_SOURCE")
+            else
+                run_args+=(--wim "$VED_INSTALL_WIM")
+            fi
+        fi
+        [[ "$VED_INSTALL_PREPARE" -eq 0 ]] || run_args+=(--prepare-disk)
     fi
 
     if [[ "$VED_UPDATE_VM" -eq 1 && -z "$VED_DISK" &&
@@ -1050,7 +1241,8 @@ ved_main() {
         [[ "$VED_ARCH" == "auto" ]] || run_args+=(--arch "$VED_ARCH")
     fi
 
-    if [[ "$VED_BACKEND" != "qemu" && "$VED_BACKEND" != "powershell" && -t 0 ]]; then
+    if [[ "$VED_BACKEND" != "qemu" && "$VED_BACKEND" != "powershell" &&
+          "$VED_BACKEND" != "install" && "$VED_BACKEND" != "uefi" && -t 0 ]]; then
         select_session
         run_args+=(--session "$VED_SESSION")
         if [[ "$VED_SESSION" == "app" || "$VED_SESSION" == "desktop" ]]; then
@@ -1088,5 +1280,7 @@ ved_main() {
         nspawn) backend_nspawn ;;
         docker) backend_docker ;;
         powershell) backend_powershell ;;
+        install) backend_install ;;
+        uefi) backend_uefi ;;
     esac
 }

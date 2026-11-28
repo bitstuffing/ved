@@ -82,6 +82,8 @@ run_windows_helpers() (
     t() { printf '%s' "$1"; }
     # shellcheck source=../lib/disks.sh
     source "$PROJECT_ROOT/lib/disks.sh"
+    # shellcheck source=../lib/windows_utils.sh
+    source "$PROJECT_ROOT/lib/windows_utils.sh"
     # shellcheck source=../lib/backends/powershell.sh
     source "$PROJECT_ROOT/lib/backends/powershell.sh"
 
@@ -145,7 +147,11 @@ run_windows_helpers() (
     lsblk() {
         local args=" $* "
         if [[ "$args" == *" MOUNTPOINT "* ]]; then
-            printf '%s\n' '/mnt/existing'
+            case "$args" in
+                */dev/nvme0n1p2*) printf '%s\n' '/mnt/existing' ;;
+                */dev/nvme0n1p3*) printf '%s\n' '/mnt/linux' ;;
+                */dev/nvme0n1\ *) printf '%s\n' '/mnt/linux' ;;
+            esac
             return 0
         fi
         printf '%s\n' \
@@ -161,6 +167,24 @@ run_windows_helpers() (
     [[ "${candidates[0]}" == "/dev/nvme0n1p2" ]]
     [[ "${candidates[1]}" == "/dev/nvme0n1p4" ]]
     [[ "$(powershell_existing_mountpoint /dev/nvme0n1p2)" == "/mnt/existing" ]]
+
+    # A Linux mount on the same disk must not block a Windows guest.
+    windows_mount_is_readwrite() { [[ "$1" == "/mnt/linux" ]]; }
+    assert_windows_disk_usable "$VED_DISK"
+    # A read-write mount of the Windows partition itself still blocks it.
+    windows_mount_is_readwrite() { [[ "$1" == "/mnt/existing" ]]; }
+    if (assert_windows_disk_usable "$VED_DISK") 2>/dev/null; then
+        return 1
+    fi
+    windows_mount_is_readwrite() { return 1; }
+
+    VED_GUEST_OS="windows"
+    assert_disk_usable_for_vm "$VED_DISK"
+    VED_GUEST_OS="linux"
+    if (assert_disk_usable_for_vm "$VED_DISK") 2>/dev/null; then
+        return 1
+    fi
+    VED_GUEST_OS="auto"
 
     local fake_win="$TMPDIR_TEST/fake-win"
     mkdir -p "$fake_win"
@@ -247,6 +271,8 @@ run_windows_update_auto_helpers() (
     source "$PROJECT_ROOT/lib/core.sh"
     # shellcheck source=../lib/disks.sh
     source "$PROJECT_ROOT/lib/disks.sh"
+    # shellcheck source=../lib/windows_utils.sh
+    source "$PROJECT_ROOT/lib/windows_utils.sh"
     # shellcheck source=../lib/backends/powershell.sh
     source "$PROJECT_ROOT/lib/backends/powershell.sh"
 
@@ -277,6 +303,23 @@ run_windows_update_auto_helpers() (
     expect_file_contains() {
         grep -Fq -- "$1" "$2" || {
             printf '%s does not contain %s\n' "$2" "$1" >&2
+            return 1
+        }
+    }
+
+    gpo_text() {
+        local magic
+        magic="$(od -An -v -tx1 -N2 "$1" 2>/dev/null | tr -d ' \n')"
+        if [[ "$magic" == "fffe" ]]; then
+            tail -c +3 "$1" | iconv -f UTF-16LE -t UTF-8
+        else
+            cat "$1"
+        fi
+    }
+
+    expect_gpo_contains() {
+        gpo_text "$2" | grep -Fq -- "$1" || {
+            printf '%s does not contain %s (decoded)\n' "$2" "$1" >&2
             return 1
         }
     }
@@ -333,16 +376,29 @@ EOF
     expect_equal "$(powershell_windows_boot_entry)" 0002
     expect_equal "$(powershell_boot_next_value)" 0003
 
-    printf '[General]\r\nVersion=7\r\n' \
-        >"$root/Windows/System32/GroupPolicy/gpt.ini"
-    printf '[Startup]\r\n101CmdLine=C:\\Windows\\System32\\GroupPolicy\\Machine\\Scripts\\Startup\\ved-auto-update.cmd\r\n101Parameters=\r\n' >"$scripts"
+    {
+        printf '\xff\xfe'
+        printf '[General]\r\nVersion=7\r\n' | iconv -f UTF-8 -t UTF-16LE
+    } >"$root/Windows/System32/GroupPolicy/gpt.ini"
+    {
+        printf '\xff\xfe'
+        printf '[Startup]\r\n101CmdLine=C:\\Windows\\System32\\GroupPolicy\\Machine\\Scripts\\Startup\\ved-auto-update.cmd\r\n101Parameters=\r\n' |
+            iconv -f UTF-8 -t UTF-16LE
+    } >"$scripts"
     powershell_write_auto_apply KB5132061 10.0.26100.9974 \
         'windows11.0-kb5132061-x64_test.msu windows11.0-kb5043080-x64_test.msu'
     expect_file_contains 'windows11.0-kb5132061-x64_test.msu' "$stage/ved-auto-apply.ps1"
     expect_file_contains 'windows11.0-kb5043080-x64_test.msu' "$stage/ved-auto-apply.ps1"
-    expect_file_contains 'Version=8' "$root/Windows/System32/GroupPolicy/gpt.ini"
-    expect_file_contains '100CmdLine=C:\Windows\System32\GroupPolicy\Machine\Scripts\Startup\ved-auto-update.cmd' "$scripts"
-    if grep -Fq '101CmdLine=' "$scripts"; then
+    expect_gpo_contains 'Version=8' "$root/Windows/System32/GroupPolicy/gpt.ini"
+    expect_gpo_contains 'gPCFunctionalityVersion=2' "$root/Windows/System32/GroupPolicy/gpt.ini"
+    expect_gpo_contains 'gPCMachineExtensionNames=[{42B5FAAE-6536-11D2-AE5A-0000F87571E3}{40B6664F-4972-11D1-A7CA-0000F87571E3}]' \
+        "$root/Windows/System32/GroupPolicy/gpt.ini"
+    expect_gpo_contains '100CmdLine=C:\Windows\System32\GroupPolicy\Machine\Scripts\Startup\ved-auto-update.cmd' "$scripts"
+    expect_file_contains 'ved-startup-fired.txt' \
+        "$root/Windows/System32/GroupPolicy/Machine/Scripts/Startup/ved-auto-update.cmd"
+    [[ "$(od -An -v -tx1 -N2 "$scripts" | tr -d ' \n')" == "fffe" ]] ||
+        return 1
+    if gpo_text "$scripts" | grep -Fq '101CmdLine='; then
         printf 'stale startup entry was not removed\n' >&2
         return 1
     fi
@@ -365,7 +421,7 @@ EOF
     powershell_remove_windows_startup
     VED_DRY_RUN=1
     [[ ! -e "$root/Windows/System32/GroupPolicy/Machine/Scripts/Startup/ved-auto-update.cmd" ]]
-    if grep -Fq '100CmdLine=' "$scripts"; then
+    if gpo_text "$scripts" | grep -Fq '100CmdLine='; then
         printf 'rollback did not remove the startup entry\n' >&2
         return 1
     fi
@@ -566,6 +622,8 @@ run_windows_update_vm_helpers() (
     source "$PROJECT_ROOT/lib/core.sh"
     # shellcheck source=../lib/disks.sh
     source "$PROJECT_ROOT/lib/disks.sh"
+    # shellcheck source=../lib/windows_utils.sh
+    source "$PROJECT_ROOT/lib/windows_utils.sh"
     # shellcheck source=../lib/backends/powershell.sh
     source "$PROJECT_ROOT/lib/backends/powershell.sh"
     # shellcheck source=../lib/backends/qemu.sh
@@ -676,6 +734,59 @@ EOF
     cmp -s "$disk" "$overlay" || return 1
     powershell_vm_restore_backup "$backup" "$merge_ranges" || return 1
     cmp -s "$disk" "$original" || return 1
+
+    local probe="$fixture/vm/overlay-probe" result
+    qemu-nbd() { :; }
+    losetup() {
+        [[ "${1:-}" == "-f" ]] || return 0
+        printf '%s\n' /dev/loop9
+    }
+    powershell_vm_nbd_connect() { printf '%s\n' /dev/nbd9; }
+    mkdir -p "$probe/VEDUpdates"
+    printf 'SUCCESS KB5132061 10.0.26100.9974\n' \
+        >"$probe/VEDUpdates/ved-update-status.txt"
+    result="$(powershell_vm_overlay_result "$overlay" 1048576 3145728 "$probe")" ||
+        return 1
+    expect_equal "$result" SUCCESS || return 1
+    [[ -f "$fixture/vm/guest-logs/ved-update-status.txt" ]] || return 1
+    rm -f "$probe/VEDUpdates/ved-update-status.txt"
+    result="$(powershell_vm_overlay_result "$overlay" 1048576 3145728 "$probe")" ||
+        return 1
+    expect_equal "$result" MISSING || return 1
+
+    # A post-merge mount failure must restore the backup before cleanup removes it.
+    local check_dir="$fixture/vm/check"
+    mkdir -p "$check_dir/VEDUpdates"
+    printf 'SUCCESS KB5132061 10.0.26100.9974\n' \
+        >"$check_dir/VEDUpdates/ved-update-status.txt"
+    VM_TEST_MOUNT_OK=1 VM_TEST_RESTORED=0 VM_TEST_REMOVED=0
+    windows_mount_partition() { [[ "$VM_TEST_MOUNT_OK" -eq 1 ]]; }
+    powershell_vm_restore_backup() { VM_TEST_RESTORED=1; }
+    powershell_vm_remove_startup() { VM_TEST_REMOVED=1; }
+    powershell_vm_save_guest_logs() { :; }
+    powershell_vm_check_merged_result /dev/fake0p4 "$check_dir" \
+        "$backup" "$merge_ranges" || return 1
+    expect_equal "$VM_TEST_RESTORED" 0 || return 1
+    expect_equal "$VM_TEST_REMOVED" 0 || return 1
+
+    VM_TEST_MOUNT_OK=0
+    if powershell_vm_check_merged_result /dev/fake0p4 "$check_dir" \
+        "$backup" "$merge_ranges"; then
+        printf 'post-merge mount failure was ignored\n' >&2
+        return 1
+    fi
+    expect_equal "$VM_TEST_RESTORED" 1 || return 1
+    expect_equal "$VM_TEST_REMOVED" 1 || return 1
+
+    VM_TEST_MOUNT_OK=1 VM_TEST_RESTORED=0 VM_TEST_REMOVED=0
+    rm -f "$check_dir/VEDUpdates/ved-update-status.txt"
+    if powershell_vm_check_merged_result /dev/fake0p4 "$check_dir" \
+        "$backup" "$merge_ranges"; then
+        printf 'missing status was ignored\n' >&2
+        return 1
+    fi
+    expect_equal "$VM_TEST_RESTORED" 1 || return 1
+    expect_equal "$VM_TEST_REMOVED" 1 || return 1
 
     VED_ROOT="$PROJECT_ROOT"
     VED_VM_DIR="$fixture/vm"
@@ -824,7 +935,9 @@ run_locale_messages() (
                    memlock_raise_failed guest_fips_mask_failed \
                    login1_stub_failed docker_chroot_warning docker_skopeo_missing \
                    docker_image_prompt docker_platform_mismatch docker_layer_apply \
-                   docker_workdir_missing docker_home_prepared; do
+                   docker_workdir_missing docker_home_prepared \
+                    backend_uefi uefi_entries_title uefi_delete_confirm uefi_action_required \
+                    install_stale_entry_hint; do
             [[ "$(t "$key")" != "$key" ]]
         done
     }
@@ -1294,6 +1407,291 @@ run_login1_stub_generator() (
     grep -Fq 'RegisterSession' "$script"
 )
 
+run_install_helpers() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    t() { printf '%s' "$1"; }
+    have() { [[ "$1" == "wimlib-imagex" || "$1" == "efibootmgr" ]]; }
+    lsblk() {
+        case "$*" in
+            *PKNAME*) printf '/dev/sdb\n' ;;
+            *PARTN*) printf '1\n' ;;
+        esac
+        return 0
+    }
+    efibootmgr() {
+        case "$1" in
+            -v)
+                if [[ "${VED_TEST_NO_WINDOWS:-0}" -eq 1 ]]; then
+                    printf '%s\n' 'Boot0006* Fedora HD(1,GPT,1111)/\EFI\fedora\shimx64.efi'
+                else
+                    printf '%s\n' 'Boot0002* Windows Boot Manager HD(1,GPT,2222)/\EFI\Microsoft\Boot\bootmgfw.efi'
+                fi
+                ;;
+            -c)
+                printf '%s\n' 'Boot000A* Windows Boot Manager'
+                ;;
+            *)
+                printf '%s\n' 'BootOrder: 0006'
+                ;;
+        esac
+        return 0
+    }
+    # shellcheck source=../lib/backends/install.sh
+    source "$PROJECT_ROOT/lib/backends/install.sh"
+    # shellcheck source=../lib/ui.sh
+    source "$PROJECT_ROOT/lib/ui.sh"
+
+    install_is_url 'https://example.com/windows.iso'
+    install_is_url 'http://example.com/install.wim'
+    if install_is_url '/tmp/windows.iso'; then
+        return 1
+    fi
+
+    [[ "$(install_xml_escape 'a&b<c>d"e'"'"'f')" == 'a&amp;b&lt;c&gt;d&quot;e&apos;f' ]]
+
+    local wiminfo=$'Index: 1\n   Name: Windows 11 Pro\nIndex: 2\n   Name: Windows 11 Home\n'
+    [[ "$(install_parse_wiminfo "$wiminfo")" == $'1\tWindows 11 Pro\n2\tWindows 11 Home' ]]
+
+    VED_INSTALL_BCD_SYS_VERSION="2.4"
+    [[ "$(install_bcd_sys_url)" == \
+       'https://github.com/jpz4085/BCD-SYS/releases/download/v2.4/bcd-sys-2.4-x86_64.AppImage' ]]
+
+    install_build_apply_command /sources/install.wim 1 /dev/sdb3 volume
+    [[ "${VED_INSTALL_APPLY_CMD[*]}" == \
+       'wimlib-imagex apply /sources/install.wim 1 /dev/sdb3 --include-invalid-names' ]]
+    install_build_apply_command /sources/install.wim 2 /mnt/windows directory
+    [[ "${VED_INSTALL_APPLY_CMD[*]}" == \
+       'wimlib-imagex apply /sources/install.wim 2 /mnt/windows --no-acls --no-attributes --include-invalid-names' ]]
+
+    local -a dry_cmds=()
+    info() { :; }
+    print_command() { dry_cmds+=("$*"); }
+    VED_DRY_RUN=1
+    VED_RUN_DIR="$TMPDIR_TEST/install-run"
+    VED_INSTALL_STORAGE="$TMPDIR_TEST/install-storage"
+    VED_INSTALL_SOURCE='https://example.com/windows.iso'
+    VED_INSTALL_WIM=''
+    VED_INSTALL_EDITION=''
+    VED_INSTALL_PREPARE=0
+    VED_INSTALL_NO_BCD=0
+    VED_INSTALL_APPLY_MODE='auto'
+    VED_DISK='/dev/sdb'
+    VED_INSTALL_PARTITION='/dev/sdb3'
+    SUDO_USER=''
+    backend_install
+
+    local joined=" ${dry_cmds[*]} "
+    [[ "$joined" == *' curl -fL --retry 3 -C - -o '* ]]
+    [[ "$joined" == *' mount -o loop,ro '* ]]
+    [[ "$joined" == *' wimlib-imagex info '* ]]
+    [[ "$joined" == *' wimlib-imagex apply '* ]]
+    [[ "$joined" == *' bcd-sys '* ]]
+    [[ "$joined" == *' -c -f uefi'* ]]
+    [[ "$joined" == *' efibootmgr -c -d /dev/sdb -p 1 -L Windows Boot Manager '* ]]
+
+    [[ "$(install_windows_boot_entry_ids)" == "0002" ]]
+
+    VED_TEST_NO_WINDOWS=1
+    VED_ESP=/dev/sdb1
+    VED_DRY_RUN=0
+    install_ensure_windows_boot_entry
+
+    VED_INSTALL_STORAGE=/tmp/ved-cache-test
+    [[ "$(install_cache_dir)" == '/tmp/ved-cache-test' ]]
+    unset VED_INSTALL_STORAGE
+
+    local source_menu validate_body
+    source_menu="$(declare -f select_install_source)"
+    [[ "$source_menu" == *'install_cache_dir'* ]]
+    [[ "$source_menu" == *'install_source_cached'* ]]
+    validate_body="$(declare -f install_validate_target)"
+    local before_ntfs_check="${validate_body%%install_target_not_ntfs*}"
+    [[ "$before_ntfs_check" == *'mkfs.ntfs -f "$VED_INSTALL_PARTITION"'* ]]
+
+    local finish_body install_body
+    finish_body="$(declare -f install_finish)"
+    [[ "$finish_body" == *'install_after_reboot'* ]]
+    [[ "$finish_body" == *'install_boot_with_qemu'* ]]
+    [[ "$finish_body" == *'VED_ASSUME_YES'* ]]
+    install_body="$(declare -f backend_install)"
+    [[ "$install_body" == *'install_finish'* ]]
+)
+
+run_uefi_backend_helpers() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    # shellcheck disable=SC2059
+    t() {
+        local fmt="$1"
+        shift
+        if (($# > 0)); then printf "$fmt" "$@"; else printf '%s' "$fmt"; fi
+    }
+    die() { printf 'DIE: %s\n' "$1" >&2; return 1; }
+    info() { :; }
+    msg() { :; }
+    warn() { :; }
+    have() { return 0; }
+    # shellcheck source=../lib/ui.sh
+    source "$PROJECT_ROOT/lib/ui.sh"
+    local uefi_prompt=""
+    ask() {
+        uefi_prompt="$1"
+        printf '%s' "${2:-}"
+    }
+    efibootmgr() {
+        [[ "$1" == "-v" ]] || return 1
+        printf '%s\n' \
+            $'Boot0001* Fedora\tHD(1,GPT,1111)/\\EFI\\fedora\\shimx64.efi' \
+            $'Boot0002* Windows Boot Manager\tHD(1,GPT,2222)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi' \
+            $'Boot0003  UEFI: USB\tPciRoot(0x0)/USB(0x1,0x0)'
+    }
+    # shellcheck source=../lib/backends/uefi.sh
+    source "$PROJECT_ROOT/lib/backends/uefi.sh"
+
+    uefi_load_entries
+    ((${#VED_UEFI_IDS[@]} == 3))
+    [[ "${VED_UEFI_IDS[0]}" == "Boot0001" ]]
+    [[ "${VED_UEFI_ACTIVE[0]}" == "*" ]]
+    [[ "${VED_UEFI_ACTIVE[2]}" == "-" ]]
+    [[ "${VED_UEFI_IS_WINDOWS[0]}" -eq 0 ]]
+    [[ "${VED_UEFI_IS_WINDOWS[1]}" -eq 1 ]]
+
+    [[ "$(normalize_boot_entry boot0002)" == "Boot0002" ]]
+    [[ "$(normalize_boot_entry 000A)" == "Boot000A" ]]
+    if normalize_boot_entry bootXYZ; then
+        printf 'invalid boot entry was accepted\n' >&2
+        return 1
+    fi
+
+    confirm_key install_reuse_cached 1 /tmp/windows.iso
+    [[ "$uefi_prompt" == *"/tmp/windows.iso"* ]]
+
+    VED_BOOT_ENTRY="0002,Boot0003"
+    VED_UEFI_DELETE_WINDOWS=1
+    uefi_requested_entries
+    ((${#VED_UEFI_SELECTED[@]} == 2))
+    [[ "${VED_UEFI_SELECTED[0]}" == "Boot0002" ]]
+    [[ "${VED_UEFI_SELECTED[1]}" == "Boot0003" ]]
+
+    local command_log="$TMPDIR_TEST/uefi-commands"
+    : >"$command_log"
+    confirm_key() { return 0; }
+    print_command() { printf '%s\n' "$*" >>"$command_log"; }
+    VED_DRY_RUN=1
+    uefi_delete_selected
+    grep -Fxq 'efibootmgr -b 0002 -B' "$command_log"
+    grep -Fxq 'efibootmgr -b 0003 -B' "$command_log"
+)
+
+run_install_mount_checks() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    t() { printf '%s' "$1"; }
+    findmnt() {
+        [[ "$*" == *"/dev/sdb3"* ]] && printf '/mnt/windows\n'
+        return 0
+    }
+    lsblk() {
+        [[ "$*" == *"/dev/sdb5"* ]] && printf '[SWAP]\n'
+        return 0
+    }
+    # shellcheck source=../lib/backends/install.sh
+    source "$PROJECT_ROOT/lib/backends/install.sh"
+
+    [[ "$(install_partition_mountpoint /dev/sdb3)" == "/mnt/windows" ]]
+    [[ -z "$(install_partition_mountpoint /dev/sdb4)" ]]
+    [[ -z "$(install_partition_mountpoint /dev/sdb5)" ]]
+
+    # Other mounted partitions of the target disk must not block installation.
+    local validate_disk
+    validate_disk="$(declare -f install_validate_disk)"
+    [[ "$validate_disk" != *'MOUNTPOINT "$VED_DISK"'* ]]
+)
+
+run_efi_mount_reuse() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    t() { printf '%s' "$1"; }
+    findmnt() { printf '/boot/efi\n'; }
+    lsblk() { :; }
+    # shellcheck source=../lib/disks.sh
+    source "$PROJECT_ROOT/lib/disks.sh"
+
+    [[ "$(partition_mountpoint /dev/nvme0n1p1)" == "/boot/efi" ]]
+
+    local body
+    body="$(declare -f mount_source_efi)"
+    [[ "$body" == *'partition_mountpoint'* ]]
+    [[ "$body" == *'VED_SOURCE_MOUNT_EXTERNAL=1'* ]]
+    body="$(declare -f create_virtual_efi)"
+    [[ "$body" == *'VED_SOURCE_MOUNT_EXTERNAL'* ]]
+)
+
+run_install_source_cache() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    t() { printf '%s' "$1"; }
+    info() { :; }
+    warn() { :; }
+    mount() { :; }
+    cleanup_add_mount() { :; }
+    have() { return 0; }
+    local confirm_answer=0 confirm_calls=0 downloads=0
+    # shellcheck source=../lib/backends/install.sh
+    source "$PROJECT_ROOT/lib/backends/install.sh"
+    # Override after sourcing: stdin is not a TTY in the test suite.
+    install_reuse_cached_iso() {
+        ((confirm_calls += 1))
+        return "$confirm_answer"
+    }
+    # The real download is not exercised here.
+    install_download_url() {
+        ((downloads += 1))
+        printf 'fake iso\n' >"$2"
+    }
+
+    local url='https://example.com/windows.iso'
+    VED_INSTALL_WIM=''
+    VED_INSTALL_SOURCE="$url"
+    VED_INSTALL_CACHE="$TMPDIR_TEST/install-cache"
+    VED_INSTALL_RUN_ISO="$TMPDIR_TEST/install-cache-iso"
+    mkdir -p "$VED_INSTALL_CACHE" "$VED_INSTALL_RUN_ISO/sources"
+    printf 'fake wim\n' >"$VED_INSTALL_RUN_ISO/sources/install.wim"
+    local cached="$VED_INSTALL_CACHE/windows.iso"
+    printf 'fake iso\n' >"$cached"
+    printf '%s\n' "$url" >"$cached.url"
+
+    install_resolve_source
+    ((confirm_calls == 1))
+    ((downloads == 0))
+    [[ "$VED_INSTALL_WIM_PATH" == "$VED_INSTALL_RUN_ISO/sources/install.wim" ]]
+
+    confirm_answer=1
+    confirm_calls=0
+    install_resolve_source
+    ((confirm_calls == 1))
+    ((downloads == 1))
+)
+
+run_install_disk_parent() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    t() { printf '%s' "$1"; }
+    lsblk() { printf '/dev/nvme0n1\n'; }
+    # shellcheck source=../lib/backends/install.sh
+    source "$PROJECT_ROOT/lib/backends/install.sh"
+
+    [[ "$(install_parent_disk /dev/nvme0n1p4)" == "/dev/nvme0n1" ]]
+    [[ "$(install_disk_parent /dev/nvme0n1p4)" == "/dev/nvme0n1" ]]
+)
+
 run_docker_helpers() (
     set -e
     # shellcheck source=../lib/core.sh
@@ -1659,6 +2057,25 @@ run_ved powershell_update_status_option 0 'ved 2.1.0' --backend powershell --upd
 run_ved powershell_invalid_kb 1 'Invalid KB number list' --backend powershell --auto --kb 1234 --version
 run_ved powershell_auto_ro_conflict 1 '--auto needs write access' --backend powershell --auto --windows-ro --version
 run_ved powershell_windows_write 0 'ved 2.1.0' --backend powershell --windows-write --version
+run_ved install_backend_alias 0 'ved 2.1.0' --backend install-windows --version
+run_ved install_backend_alias_wintogo 0 'ved 2.1.0' --backend wintogo --version
+run_ved install_options_accepted 0 'ved 2.1.0' --backend install --iso https://example.com/windows.iso \
+    --target-partition /dev/sdb3 --edition 1 --install-user tester \
+    --install-password-file /tmp/password --format-target --no-bcd --version
+run_ved help_install 0 'wimlib' --help
+run_ved install_source_conflict 1 'Use either --iso or --wim' --backend install \
+    --iso /tmp/a.iso --wim /tmp/b.wim --version
+run_ved install_invalid_apply_mode 1 'Invalid WIM apply mode' --backend install --apply-mode bogus --version
+run_ved install_invalid_edition 1 'Invalid Windows edition' --backend install --edition '../bad' --version
+run_ved uefi_backend_alias 0 'ved 2.1.0' --backend efibootmgr --version
+run_ved uefi_backend_alias_boot_manager 0 'ved 2.1.0' --backend boot-manager --version
+run_ved uefi_options_accepted 0 'ved 2.1.0' --backend uefi --boot-entry boot0002 \
+    --delete-windows-entries --version
+run_ved uefi_invalid_entry 1 'Invalid UEFI boot entry' --backend uefi --boot-entry bootXYZ --version
+run_ved uefi_list_conflict 1 '--uefi-list cannot be combined' --backend uefi \
+    --uefi-list --boot-entry Boot0002 --version
+run_ved help_uefi 0 'Inspect and delete UEFI boot entries' --help
+run_ved help_boot_entry 0 '--boot-entry BootXXXX' --help
 run_ved help_powershell 0 'Mount a Windows partition and open pwsh or cmd' --help
 run_ved help_shell_update 0 'pwsh, cmd or update' --help
 run_ved help_update_auto 0 '--auto' --help
@@ -1675,6 +2092,12 @@ run_case 'windows update bash helper' run_windows_update_bash_helper
 run_case 'windows update VM helpers' run_windows_update_vm_helpers
 run_case 'shell auto menu' run_shell_auto_menu
 run_case 'shell auto VM menu' run_shell_auto_vm_menu
+run_case 'install backend helpers' run_install_helpers
+run_case 'UEFI boot entry helpers' run_uefi_backend_helpers
+run_case 'install mount checks' run_install_mount_checks
+run_case 'EFI mount reuse' run_efi_mount_reuse
+run_case 'install source cache' run_install_source_cache
+run_case 'install disk parent normalization' run_install_disk_parent
 run_case 'docker backend helpers' run_docker_helpers
 run_case 'docker backend flow' run_docker_backend_flow
 run_case 'wayland socket export' run_wayland_socket_export

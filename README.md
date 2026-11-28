@@ -1,9 +1,9 @@
 # ved — Virtual External Devices
 
-**Boot a physical disk, a partition or a disk image as a virtual machine, enter an installed Linux system as a chroot / container, download a Docker/OCI image and run it as a persistent chroot environment, or open a PowerShell / cmd prompt on a Windows partition — from one command.**
+**Boot a physical disk, a partition or a disk image as a virtual machine, enter an installed Linux system as a chroot / container, download a Docker/OCI image and run it as a persistent chroot environment, open a PowerShell / cmd prompt on a Windows partition, or apply a Windows image to a partition of an external disk with `wimlib` — from one command.**
 
 `ved` is a single, modular Bash tool that wraps QEMU/KVM, `chroot`, `systemd-nspawn`,
-Docker/OCI image layers and `pwsh`/Wine behind a friendly, interactive menu. It auto-detects your disks, EFI loaders, GPUs,
+Docker/OCI image layers, `pwsh`/Wine and `wimlib` behind a friendly, interactive menu. It auto-detects your disks, EFI loaders, GPUs,
 TPM and USB devices, installs missing OS packages for your distribution (PowerShell is a
 deliberate exception), and asks for the administrator password only once.
 
@@ -28,6 +28,13 @@ deliberate exception), and asks for the administrator password only once.
   - [Verifying the PowerShell environment](#verifying-the-powershell-environment)
   - [Windows Update preparation terminal](#windows-update-preparation-terminal)
   - [Limitations — please read](#limitations--please-read)
+- [Installing Windows from Linux with wimlib (no VM)](#installing-windows-from-linux-with-wimlib-no-vm)
+  - [Interactive installation](#interactive-installation)
+  - [Unattended installation](#unattended-installation)
+  - [Installation flow](#installation-flow)
+  - [Boot files and first boot](#boot-files-and-first-boot)
+  - [Limitations](#limitations)
+- [Managing UEFI boot entries](#managing-uefi-boot-entries)
 - [Interactive flow](#interactive-flow)
 - [USB devices (webcam, Bluetooth/AirPods, phones)](#usb-devices-webcam-bluetoothairpods-phones)
 - [Display and OpenGL](#display-and-opengl)
@@ -53,9 +60,11 @@ deliberate exception), and asks for the administrator password only once.
 - **One entry point**: `./ved`. Run it with no arguments for an interactive menu.
 - **Physical disks, partitions or images**: pass a whole disk (`--disk`), a Linux root
   partition (`--partition`) or a disk image (`--image`).
-- **Five backends**: QEMU/KVM, `chroot`, `systemd-nspawn`, Docker/OCI image, and a
+- **Six backends**: QEMU/KVM, `chroot`, `systemd-nspawn`, Docker/OCI image, a
   Windows shell backend that mounts an NTFS partition and opens **PowerShell 7 (`pwsh`)**,
-  **cmd (via Wine)** or a **Windows Update preparation terminal** — with no QEMU process at all.
+  **cmd (via Wine)** or a **Windows Update preparation terminal** — with no QEMU process at all —
+  and a Windows installation backend that applies an image with **`wimlib`** to a partition of an
+  external disk, also without any QEMU/KVM process.
 - **Docker images without Docker**: download Alpine, Debian, Ubuntu or any OCI image
   with `skopeo`, extract its layers into a plain directory and execute it with `chroot`.
 - **Automatic detection** of disks, EFI system partitions, EFI loaders, guest OS,
@@ -89,6 +98,17 @@ deliberate exception), and asks for the administrator password only once.
   manual Windows steps. `--auto-vm` performs the same check/download/apply cycle
   inside QEMU/KVM with a copy-on-write overlay, so the Linux session and its
   UEFI boot order are never changed.
+- **Windows installation without virtualization**: selects a target disk and partition from a menu,
+  reads an ISO/WIM (local or downloaded), lists the Windows editions with `wiminfo`, applies the
+  chosen image with `wimapply` and creates the UEFI boot files with BCD-SYS. No QEMU/KVM is involved.
+- **Windows Utils**: partition detection, mount handling, GPO staging and update
+  helpers live in one shared module used by the shell backend and both automatic
+  update modes. The PowerShell backend only launches shells and dispatches updates.
+- **QEMU/KVM ignores unrelated host mounts**: a mounted Linux root, `/boot/efi` or
+  another data partition on the same disk no longer blocks a Windows guest. Only
+  a read-write host mount of the selected Windows/NTFS partition is rejected. If
+  the EFI partition is already mounted, that mount is reused (read-only) instead
+  of mounting the same filesystem twice.
 
 ## Requirements
 
@@ -113,8 +133,9 @@ dependencies are:
 | Layer extraction (docker backend) | `tar` (and `zstd` for zstd-compressed layers when `tar` lacks `--zstd`) |
 | OCI metadata (docker backend) | `sed`, `awk` (no interpreter needed) |
 | Windows shell (powershell backend) | `pwsh` (PowerShell 7) — **not auto-installed**, see below; not needed for `--auto` |
-| Automatic Windows Update (`--auto`) | `curl` or `wget`, `efibootmgr`, `systemctl`; a missing Windows Boot Manager entry is created from the selected disk's EFI partition |
-| Automatic Windows Update in a VM (`--auto-vm`) | `curl` or `wget`, `qemu-img`, QEMU/KVM, OVMF and `mkfs.vfat`; **no** `efibootmgr` and no host reboot |
+| Windows installation (install backend) | `wimlib-imagex` / `wimapply` (`wimtools`, `wimlib-utils`, `wimlib`), `ntfs-3g`, `mkfs.ntfs`, `mkfs.vfat`, `efibootmgr` (to register the UEFI boot entry), `curl` or `wget` for downloads, `sgdisk` (optional, for `--prepare-disk`); BCD-SYS is downloaded automatically (or pass `--bcd-sys`) |
+| Automatic Windows Update (`--auto`) | `curl` or `wget`, `efibootmgr`, `systemctl`, `iconv`; a missing Windows Boot Manager entry is created from the selected disk's EFI partition |
+| Automatic Windows Update in a VM (`--auto-vm`) | `curl` or `wget`, `qemu-img`/`qemu-nbd`, QEMU/KVM, OVMF, `mkfs.vfat` and `iconv`; **no** `efibootmgr` and no host reboot |
 | NTFS access (powershell backend) | `ntfs-3g` (its `ntfs-3g.probe` gives the safest hibernation check) or kernel `ntfs3` support |
 | cmd shell (optional) | `wine` |
 | Nested X11 (optional) | `Xephyr` (only for guests that still support X11 sessions) |
@@ -165,7 +186,7 @@ Run it with no options — the interactive menu guides you through everything:
 
 The tool will:
 
-1. ask what you want to do (virtual machine, chroot, container, Docker/OCI image or Windows shell);
+1. ask what you want to do (virtual machine, chroot, container, Docker/OCI image, Windows shell or install Windows on a partition);
 2. for every backend except Docker/OCI, scan and list your physical disks and ask which one to use;
 3. ask what to launch inside the system (Docker images do not offer full-system boot);
 4. ask for the administrator password (once);
@@ -182,6 +203,16 @@ The tool will:
 | **systemd-nspawn** | `-b nspawn` | Mounts an installed Linux system and runs it as a container; `--boot` boots it with systemd. |
 | **Docker/OCI image** | `-b docker` (aliases: `oci`, `docker-image`) | Downloads an OCI image with `skopeo`, extracts it to a directory and runs it with `chroot`. No Docker daemon, container runtime, namespaces or cgroups. |
 | **Windows shell** | `-b powershell` (aliases: `pwsh`, `windows`) | Mounts a Windows partition and opens native PowerShell 7 (`--shell pwsh`), Wine cmd (`--shell cmd`) or the update preparation terminal (`--shell update`). `--auto` checks, downloads and installs updates across a reboot into Windows. `--auto-vm` temporarily uses QEMU/KVM instead, leaving Linux running. |
+| **Windows installation** | `-b install` (aliases: `install-windows`, `windows-install`, `wininstall`, `wintogo`) | Applies a Windows ISO/WIM to a partition of a selected disk with `wimlib` and creates UEFI boot files with BCD-SYS. Runs entirely in the terminal; **no QEMU/KVM is started**. |
+| **UEFI boot entries** | `-b uefi` (aliases: `efi`, `efibootmgr`, `boot-manager`) | Lists UEFI boot entries and deletes stale ones with `efibootmgr`, including all detected Windows Boot Manager entries. |
+
+For a Windows guest started directly with `-b qemu`, VED checks only the
+Windows/NTFS partitions on the selected disk. A Linux root or EFI partition
+mounted by the host is ignored; a Windows partition mounted read-write by the
+host is still refused because QEMU would otherwise write to a live host mount.
+`--auto-vm` never asks QEMU to own the physical disk: it boots a qcow2 overlay
+instead, so the same rule applies to the overlay result rather than to every
+partition on the disk.
 
 > **Security:** `chroot` is not a security boundary. It runs with host privileges and exposes host kernel interfaces to the installed system. Use it only with installations you trust; use QEMU for untrusted disks or images. The same warning applies to the Docker backend: an OCI image is **not** sandboxed here.
 
@@ -561,23 +592,27 @@ The VM sequence is:
 1. Reuse the Bash discovery/staging code from `--auto` to find the newest
    cumulative update (or the requested KBs) and download the MSU/CAB files to
    `C:\VEDUpdates`.
-2. Write the self-removing elevated startup script, but configure it to
-   **shut the VM down** after DISM instead of rebooting.
+2. Write the self-removing elevated startup script and register it in local
+   Group Policy using UTF-16LE `gpt.ini`/`scripts.ini` plus the Scripts CSE GUID.
+   It **shuts the VM down** after DISM instead of rebooting.
 3. Unmount Windows, create the qcow2 overlay and a temporary virtual ESP, then
    start QEMU/KVM with temporary OVMF variables.
 4. The guest applies the packages with `dism /Online /Add-Package /NoRestart`,
    writes `VEDUpdates\ved-update-status.txt`, removes its startup entry and
    powers off the VM.
-5. `ved` maps the overlay's changed clusters and copies back **only ranges that
-   intersect the Windows partition**. Every overwritten byte range is saved to
-   a sparse backup first.
-6. If QEMU fails, the status file is missing, or the guest reports `FAILED`,
-   `ved` restores the backed-up ranges and removes the startup entry. Linux is
-   never rebooted.
+5. `ved` first mounts the overlay read-only through `qemu-nbd` and checks the
+   guest status. Changes are copied back **only after a `SUCCESS` result**, and
+   only for ranges that intersect the Windows partition. Every overwritten byte
+   range is saved to a sparse backup first.
+6. If QEMU fails, the status file is missing, the guest reports `FAILED`, or the
+   overlay's NTFS is dirty, `ved` does not modify the real partition and removes
+   the startup entry. Linux is never rebooted.
 
 Without `-y`, `ved` asks for one explicit confirmation after discovery and
-before the VM is started. The interactive Windows shell menu offers this mode
-as option **5**. Native `pwsh` and `efibootmgr` are not needed.
+before the VM is started. Closing the SPICE viewer does not power off the VM in
+this mode: `ved` keeps waiting for Windows to shut itself down, with a one-hour
+timeout. The interactive Windows shell menu offers this mode as option **5**.
+Native `pwsh` and `efibootmgr` are not needed.
 
 Limits: the Windows partition must be writable, cleanly shut down and, if
 BitLocker is used, already unlocked. Pass the real partition device of the
@@ -611,6 +646,160 @@ the machine powered on until the merge finishes; the backup is removed when
 - **`pwsh` is never installed automatically.** See
   [Installing pwsh](#installing-pwsh); if it is missing, `ved` prints the steps
   instead of letting a package transaction fail.
+
+## Installing Windows from Linux with wimlib (no VM)
+
+The `install` backend applies a Windows image directly to a partition on an
+external disk. It is a terminal-only flow: **QEMU/KVM is neither installed nor
+started for this backend**. The image is written with `wimlib`, and the UEFI boot
+files are created by [BCD-SYS](https://github.com/jpz4085/BCD-SYS) (public GPLv3
+AppImage, downloaded on demand).
+
+> **Back up your data.** The selected partition is overwritten. `ved` refuses to
+> write to a mounted target partition, but other mounted partitions on the same
+> disk (for example a Linux `/boot`, `/home` or `/boot/efi`) are left untouched.
+> Repartitioning the disk that hosts the running system is refused.
+
+### Interactive installation
+
+```bash
+./ved
+# Choose "Install Windows on a disk partition (wimlib, no VM)" (option 6)
+```
+
+The menu asks, in order:
+
+1. **Which disk** — all block devices are listed with size, model and bus type.
+2. **Which partition** of that disk receives Windows. Choose `0` to create a
+   fresh GPT layout (EFI 300 MB + MSR 16 MB + Windows) instead; this erases the
+   whole disk and asks for an explicit confirmation (`-y` skips the prompt).
+3. **Whether to format the target** — by default the selected NTFS partition is
+   wiped and recreated, which avoids `wimlib` failing on leftover files from a
+   previous Windows. The EFI partition is never formatted if it is already FAT32.
+4. **Where the image comes from** — already downloaded ISOs in the cache are
+   listed first, followed by a local ISO, a direct download URL, or a local
+   `install.wim` / `install.esd`.
+5. **Which edition** to apply (from `wiminfo` output).
+6. A final **confirmation** before anything is written.
+
+The EFI system partition is detected automatically from the selected disk; if
+several qualify, you are asked which one should hold the boot files.
+
+### Unattended installation
+
+```bash
+# Use a local ISO and an existing NTFS partition + EFI partition
+sudo ./ved -b install -d /dev/sdb -p /dev/sdb3 --esp /dev/sdb1 \
+  --iso ~/Downloads/Win11_24H2_English_x64.iso -y
+
+# Download an ISO from a URL and pick an edition by name
+sudo ./ved -b install -d /dev/sdb --target-partition /dev/sdb3 \
+  --iso 'https://example.com/windows.iso' --edition 'Windows 11 Pro' -y
+
+# Apply a standalone WIM, create a fresh GPT layout, skip boot files
+sudo ./ved -b install -d /dev/sdb --wim ~/images/install.wim \
+  --prepare-disk --no-bcd -y
+
+# Print the exact commands without touching the disk
+./ved -b install -d /dev/sdb -p /dev/sdb3 --iso ~/windows.iso --dry-run
+
+# Create the first administrator and store the password in a file
+sudo ./ved -b install -d /dev/sdb -p /dev/sdb3 --iso ~/windows.iso \
+  --install-user veduser --install-password-file ~/windows-password -y
+```
+
+Downloaded ISOs and the BCD-SYS AppImage are cached in
+`~/.local/share/ved/windows` (override with `--install-storage DIR`). On a later
+run, `ved` lists the cached ISO in the source menu and selects it first (default;
+`-y` accepts). If you choose a URL instead, it still asks whether to reuse the
+cached file before downloading. The source URL is stored next to the file, so a
+changed URL is reported. Interrupted downloads are resumed from the `.part` file.
+
+### Installation flow
+
+1. The ISO URL is downloaded with `curl`/`wget` (resumable) and cached, or a local
+   ISO/WIM is used as-is.
+2. An ISO is mounted read-only; `sources/install.wim` or `sources/install.esd` is
+   located inside it.
+3. `wimlib-imagex info` (aliases: `wiminfo`) lists the available editions.
+4. `wimlib-imagex apply` (aliases: `wimapply`) writes the selected index to the
+   target. When `wimlib` was built with `libntfs-3g`, it writes directly to the
+   NTFS volume so ACLs and junctions are preserved. Otherwise the partition is
+   mounted and the image is applied with `--no-acls --no-attributes`, which loses
+   some Windows-specific metadata. Override the automatic choice with
+   `--apply-mode volume|directory`.
+5. `unattend.xml` is written to `Windows/Panther` to skip OOBE screens and,
+   optionally, create a local administrator (`--install-user`).
+6. The EFI partition is mounted and BCD-SYS rebuilds
+   `EFI/Microsoft/Boot/BCD` from its clean template and copies the Windows Boot
+   Manager loader. Rebuilding (rather than merging) is what removes old
+   `Windows 10`/`Windows 11` entries that would otherwise point at the previous
+   installation.
+
+### Boot files and first boot
+
+- Boot files are created by default. Use `--no-bcd` only if you intend to install
+  them yourself; the applied partition will otherwise not be bootable.
+- BCD-SYS is called with `-c` (rebuild BCD) and without `-s` so it can also
+  **register a `Windows Boot Manager` UEFI entry**. The clean rebuild removes
+  stale `Windows 10`/`Windows 11` entries and the old device paths that cause the
+  recovery-console loop; if the NVRAM entry is still missing, `ved` creates it
+  with `efibootmgr` and puts it first in `BootOrder`.
+- Pass `--bcd-sys /path/to/bcd-sys` to use a local copy instead of downloading the
+  AppImage.
+- `--install-user NAME` writes a local administrator into `unattend.xml`. Its
+  password is read from `--install-password-file`, prompted for interactively,
+  or left empty (Windows asks at first boot).
+- After the image is applied, the interactive menu asks what to do next:
+  reboot the machine, boot the freshly installed disk with **QEMU/KVM** to finish
+  Windows setup, or do nothing. With `-y` the prompt is skipped and you return to
+  the shell. QEMU mode reuses the detected EFI partition and selects
+  `EFI/Microsoft/Boot/bootmgfw.efi` automatically.
+- If you choose to reboot instead, boot the target machine in **UEFI mode** and
+  select the external disk. Windows setup and hardware drivers are completed on
+  that machine.
+
+### Limitations
+
+- Windows installation media is **not redistributed** by `ved`: supply your own
+  ISO/WIM or a direct download URL (for example an official Microsoft ISO).
+- The target must be NTFS and the EFI partition FAT32. The interactive menu asks
+  to format the target by default; use `--format-target` for the same behaviour
+  in unattended runs. An already-FAT32 EFI partition is left untouched. Use
+  `--prepare-disk` to repartition the whole disk (asks for confirmation).
+- Only UEFI/GPT installations are supported; legacy BIOS/MBR boot is not created.
+- A mounted Windows target partition is refused; unrelated mounted partitions on
+  the same disk are fine. If the EFI partition is already mounted (e.g. at
+  `/boot/efi`), that mount is reused; it must be writable.
+- Repartitioning (`--prepare-disk`) the running system disk is refused.
+- BCD-SYS and the Windows image run on the target hardware; out-of-box drivers
+  for unusual hardware may need to be injected separately.
+
+## Managing UEFI boot entries
+
+The `install` backend normally replaces the old `Windows Boot Manager` NVRAM
+entry automatically. If a stale entry still points at the reformatted disk and
+the firmware drops you into the Windows recovery console, the `uefi` backend
+lets you inspect and remove it without touching the files on disk:
+
+```bash
+sudo ./ved -b uefi                       # interactive: list, choose, delete
+sudo ./ved -b uefi --uefi-list           # only inspect
+sudo ./ved -b uefi --boot-entry 0002     # delete one entry (Boot0002 also works)
+sudo ./ved -b uefi --delete-windows-entries -y
+```
+
+The interactive list marks detected Windows entries with `[Windows]` and shows
+the EFI device path, so an entry can be recognized even if its label was
+renamed. You can delete by the menu number or by `BootXXXX`, and several entries
+may be given as a comma-separated list. Deletion always asks for confirmation
+unless `-y` is used; `--dry-run` prints the `efibootmgr -b XXXX -B` commands
+without executing them.
+
+Aliases: `efi`, `efibootmgr`, `boot-manager`. This backend needs `efibootmgr`
+and UEFI firmware (`/sys/firmware/efi`); it does not need a disk or partition
+argument. Run it after the wimlib install and before the first boot into the new
+Windows installation.
 
 ## Interactive flow
 
@@ -836,7 +1025,7 @@ keypresses, and you never need another terminal to manage the container.
 
 ```
 Common options:
-  -b, --backend NAME    qemu, chroot, nspawn, docker or powershell (default: qemu)
+  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install or uefi (default: qemu)
   -L, --lang CODE       Language code: en, es (default: from the environment)
   -d, --disk DEVICE     Physical disk, for example /dev/nvme0n1
   -i, --image REF       Disk image file (QEMU) or OCI image reference (Docker)
@@ -891,6 +1080,28 @@ Common options:
       --docker-reset    Rebuild the Docker rootfs from its image layers
       --docker-list     List cached Docker/OCI images
       --docker-prune    Remove cached images that have no saved rootfs
+      --iso PATH|URL    Windows ISO path or direct download URL (install backend)
+      --wim PATH        install.wim / install.esd path (install backend)
+      --target-partition DEV
+                        Target Windows partition (install backend)
+      --edition INDEX|NAME
+                        Windows edition to apply (install backend)
+      --install-user NAME
+                        Create this local administrator at first boot
+      --install-password-file FILE
+                        Read its password from FILE (install backend)
+      --format-target   Format the target partition (NTFS) and the ESP (FAT32)
+      --prepare-disk    Create GPT EFI+MSR+Windows partitions (erases the disk)
+      --no-bcd          Do not create Windows boot files / BCD
+      --apply-mode MODE auto, volume or directory (default: auto)
+      --bcd-sys PATH    Use a local BCD-SYS tool instead of downloading it
+      --install-storage DIR
+                        Directory for the downloaded ISO and BCD-SYS AppImage
+      --boot-entry BootXXXX
+                        Delete this UEFI boot entry (uefi backend; comma-separated list allowed)
+      --delete-windows-entries
+                        Delete all detected Windows Boot Manager entries (uefi backend)
+      --uefi-list       Only list UEFI boot entries (uefi backend)
 
 Other options:
       --config FILE     Load a configuration file before applying options (trusted Bash code)
@@ -947,6 +1158,20 @@ Other options:
 ./ved -b docker --docker-list
 ./ved -b docker -i alpine:latest --docker-reset
 
+# Apply a Windows ISO to an existing NTFS partition (no QEMU/KVM involved)
+sudo ./ved -b install -d /dev/sdb --target-partition /dev/sdb3 \
+  --iso ~/Downloads/windows.iso -y
+
+# Download an ISO, create a fresh GPT layout and apply a specific edition
+sudo ./ved -b install -d /dev/sdb --iso 'https://example.com/windows.iso' \
+  --edition 'Windows 11 Pro' --prepare-disk -y
+
+# Print the wimlib / BCD commands without changing the disk
+./ved -b install -d /dev/sdb --target-partition /dev/sdb3 --iso ~/windows.iso --dry-run
+
+# Boot the just-installed disk in QEMU without rebooting the host
+sudo ./ved -b qemu -d /dev/sdb --os windows
+
 # Inspect the exact command that would be used for a desktop session
 ./ved --backend chroot --partition /dev/nvme0n1p2 --graphical --session desktop --dry-run
 
@@ -1001,6 +1226,7 @@ lib/
   firmware.sh           OVMF, TPM, audio, render nodes, USB detection
   display.sh            display mode selection and viewer launch
   session.sh            guest desktop probing and session setup
+  windows_utils.sh      shared Windows partition/mount/GPO/update helpers
   windows_update.sh     offline build detection, catalog search and package staging (pure Bash)
   windows_update_vm.sh  QEMU/KVM update flow: overlay, virtual ESP, merge and rollback
   docker/
@@ -1012,7 +1238,7 @@ lib/
     chroot.sh           chroot backend and shared chroot session helpers
     docker.sh           Docker/OCI image backend
     nspawn.sh           systemd-nspawn backend
-    powershell.sh       Windows-partition shell backend (pwsh / Wine cmd)
+    powershell.sh       thin Windows shell backend (pwsh / Wine cmd / update dispatcher)
 locale/
   en.sh                 English messages
   es.sh                 Spanish messages
@@ -1080,6 +1306,8 @@ The container runs `tests/run.sh --ci`; no devices, mounts or `sudo` are needed.
 - **Windows backend helpers**:
   - mount options with and without a graphical user;
   - NTFS/BitLocker candidate detection and already-mounted partition reuse;
+  - QEMU/KVM mount checks that ignore Linux mounts on the same disk but still
+    reject a read-write host mount of the Windows partition;
   - safe hibernation detection via `ntfs-3g.probe` plus a strong `hiberfil.sys`
     header check, so the file's mere presence no longer blocks write access;
   - generated `C:` PSDrive script, private PSReadLine history path, and the
@@ -1210,6 +1438,16 @@ In the resulting `PS C:\>` prompt, confirm the environment with
   `--windows-write`. The partition still works read-only. If Windows was shut
   down cleanly and you still see this message, install `ntfs-3g` so VED can use
   `ntfs-3g.probe` instead of relying on the `hiberfil.sys` header fallback.
+- **`$MFTMirr does not match $MFT` / `NTFS is either inconsistent`** — the
+  Windows filesystem is damaged, usually because a previous VM was powered off
+  while DISM was still running. VED refuses to stage or merge changes until it
+  is repaired. On Linux, first run `sudo ntfsfix /dev/nvmeXnYpZ` on the affected
+  partition; `ntfsfix` repairs the `$MFTMirr` record, clears the dirty flag and
+  empties the journal, which usually breaks the "Preparing automatic repair"
+  loop. Then boot Windows, run `chkdsk C: /f /r` from an elevated prompt and
+  reboot twice. If Windows still loops, use the installer's *Repair → Command
+  Prompt*, assign a letter to the correct Windows partition with `diskpart`,
+  verify with `dir <letter>:\VEDUpdates`, and run `chkdsk <letter>: /f /r`.
 - **`QEMU/KVM and qemu-img are required for the virtual-machine Windows Update mode`**
   (`--auto-vm`) — install the QEMU system emulator, `qemu-img` and OVMF; see the
   dependency table. This mode deliberately does not use `efibootmgr`.
@@ -1217,9 +1455,12 @@ In the resulting `PS C:\>` prompt, confirm the environment with
   (`--auto-vm`) — the selected disk's ESP must contain
   `\EFI\Microsoft\Boot\bootmgfw.efi`. VED copies it into a temporary virtual
   ESP; it never writes to the host's firmware boot entries.
-- **`The VM did not write a Windows Update result`** — check
-  `VEDUpdates\ved-auto-apply.log` and `ved-update-discovery.log` on the Windows
-  partition. VED restores the original partition bytes and removes the one-shot
+- **`The VM did not write a Windows Update result`** — with `--keep-temp`, VED
+  copies `ved-update-status.txt`, `ved-startup-fired.txt`,
+  `ved-auto-apply.log` and `ved-update-discovery.log` from the guest into
+  `$VED_VM_DIR/guest-logs` before rollback. The marker distinguishes a Group
+  Policy delivery failure (no marker) from a guest script failure (marker but
+  no status). VED restores the original partition bytes and removes the one-shot
   startup entry before reporting failure.
 - **`PowerShell 7 (pwsh) is not installed`** — see
   [Installing pwsh](#installing-pwsh). `ved` prints the same distro-specific

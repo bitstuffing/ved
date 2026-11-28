@@ -223,7 +223,9 @@ powershell_vm_save_guest_logs() {
 powershell_vm_nbd_connect() {
     local overlay="$1" device
 
-    have modprobe && modprobe nbd max_part=16 >/dev/null 2>&1 || true
+    if have modprobe; then
+        modprobe nbd max_part=16 >/dev/null 2>&1 || true
+    fi
     for device in /dev/nbd{0..15}; do
         [[ -e "$device" || -c "$device" ]] || continue
         qemu-nbd -r -c "$device" "$overlay" >/dev/null 2>&1 || continue

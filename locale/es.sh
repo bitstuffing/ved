@@ -41,10 +41,11 @@ Backends:
   powershell            Monta una partición Windows y abre pwsh o cmd (sin VM)
   install               Aplica una imagen de Windows a una partición con wimlib (sin VM)
   install-config        Habilita un administrador offline y omite OOBE en una instalación existente
+  snapshot              Copia o restaura una partición Windows (archivos o imagen raw)
   uefi                  Examina y elimina entradas de arranque UEFI con efibootmgr
 
 Opciones comunes:
-  -b, --backend NOMBRE  qemu, chroot, nspawn, docker, powershell, install, install-config o uefi (por defecto: qemu)
+  -b, --backend NOMBRE  qemu, chroot, nspawn, docker, powershell, install, install-config, snapshot o uefi (por defecto: qemu)
   -L, --lang CÓDIGO     Código de idioma: en, es (por defecto: el del entorno)
   -d, --disk DISPOSITIVO
                         Disco físico, por ejemplo /dev/nvme0n1
@@ -83,7 +84,7 @@ Opciones comunes:
       --iso RUTA|URL    Ruta del ISO de Windows o URL de descarga (backend install)
       --wim RUTA        Ruta de install.wim / install.esd (backend install)
       --target-partition DISP
-                        Partición de Windows (backend install / install-config)
+                        Partición de Windows (backend install / install-config / snapshot)
       --edition ÍNDICE|NOMBRE
                         Edición de Windows a aplicar (backend install)
       --install-user NOMBRE
@@ -97,6 +98,22 @@ Opciones comunes:
       --bcd-sys RUTA    Usa una herramienta BCD-SYS local en vez de descargarla
       --install-storage DIR
                         Directorio para el ISO descargado y el AppImage de BCD-SYS
+      --snapshot-action ACCIÓN
+                        Backend snapshot: backup, restore o list
+      --snapshot-mode MODO
+                        Formato del backup: files (tar) o raw (imagen dd)
+      --snapshot-name NOMBRE
+                        Nombre del snapshot nuevo o del snapshot a restaurar
+      --snapshot-storage DIR
+                        Directorio de snapshots (por defecto: ~/.local/share/ved/windows/snapshots)
+      --snapshot-partition DISP
+                        Partición de Windows para el backend snapshot
+      --list-snapshots   Lista los snapshots guardados y sale
+      --restore NOMBRE   Restaura un snapshot por nombre o id (implica backend snapshot)
+      --snapshot-compress
+                        Comprime con zstd si está disponible (por defecto)
+      --snapshot-no-compress
+                        Guarda archivos tar/img sin comprimir
       --boot-entry BootXXXX
                          Elimina esta entrada de arranque UEFI (backend uefi; se permiten varias separadas por comas)
       --delete-windows-entries
@@ -487,6 +504,7 @@ Otras opciones:
 
     [backend_install]="Instalar Windows en una partición (wimlib, sin VM)"
     [backend_install_config]="Configurar una instalación de Windows existente (admin offline / OOBE)"
+    [backend_snapshot]="Copiar o restaurar una partición Windows (archivos o imagen raw)"
     [backend_uefi]="Examinar y eliminar entradas de arranque UEFI (efibootmgr)"
     [install_select_disk]="¿En qué disco quieres instalar Windows?"
     [install_disk_warning]="AVISO: la partición elegida será sobrescrita. Haz una copia de seguridad antes."
@@ -606,6 +624,60 @@ Otras opciones:
     [install_after_prompt]="Opción [0]: "
     [install_reboot_confirm]="¿Reiniciar el equipo ahora? La sesión actual se interrumpirá. [s/N]: "
     [install_qemu_starting]="Arrancando QEMU/KVM con el disco instalado..."
+
+    # Copias de seguridad de particiones Windows
+    [snapshot_action_title]="¿Qué se debe hacer con la partición Windows?"
+    [snapshot_action_backup]="Crear una copia (snapshot)"
+    [snapshot_action_restore]="Restaurar una copia"
+    [snapshot_action_list]="Listar las copias guardadas"
+    [snapshot_action_prompt]="Opción [1]: "
+    [snapshot_mode_title]="¿Qué formato de copia se debe usar?"
+    [snapshot_mode_files]="Archivo de archivos (tar, restauración superpuesta)"
+    [snapshot_mode_raw]="Imagen raw de la partición (dd, restauración completa)"
+    [snapshot_mode_prompt]="Opción [1]: "
+    [snapshot_partition_title]="¿Qué partición Windows se debe copiar?"
+    [snapshot_partition_prompt]="Selecciona la partición de Windows [1]: "
+    [snapshot_select_prompt]="Selecciona la copia a restaurar [1]: "
+    [snapshot_restore_target_title]="¿Dónde deseas restaurar la copia?"
+    [snapshot_restore_target_prompt]="Selecciona la partición Windows de destino [1]: "
+    [snapshot_format_target_prompt]="¿Formatear la partición de destino %s antes de restaurar? Esto borra todos sus datos. [s/N]: "
+    [snapshot_formatting_target]="Formateando la partición de destino %s..."
+    [snapshot_format_failed]="No se pudo formatear la partición de destino %s."
+    [snapshot_name_prompt]="Nombre del snapshot (vacío para automático): "
+    [snapshot_action_required]="Indica --snapshot-action backup|restore|list o ejecuta en modo interactivo."
+    [snapshot_action_invalid]="Acción de snapshot no válida: %s"
+    [snapshot_mode_invalid]="Modo de snapshot no válido: %s (usa files o raw)"
+    [snapshot_partition_required]="Indica --snapshot-partition DISP o --target-partition DISP."
+    [snapshot_partition_invalid]="La partición del snapshot no es un dispositivo de bloque: %s"
+    [snapshot_partition_mounted]="%s está montada en %s. Desmóntala antes de una copia raw."
+    [snapshot_storage_failed]="No se pudo preparar el directorio de snapshots: %s"
+    [snapshot_storage_conflict]="El almacenamiento de snapshots está en %s; elige otro --snapshot-storage DIR."
+    [snapshot_name_required]="Indica --snapshot-name NOMBRE o --restore NOMBRE."
+    [snapshot_not_found]="No se encontró el snapshot: %s"
+    [snapshot_archive_missing]="Falta el archivo del snapshot: %s"
+    [snapshot_list_title]="Snapshots guardados en %s:"
+    [snapshot_list_header]="  ID                              MODO   TAMAÑO       CREADO"
+    [snapshot_list_empty]="No hay snapshots en %s."
+    [snapshot_creating]="Creando el snapshot %s (%s)..."
+    [snapshot_estimate]="Datos estimados: %s; espacio disponible: %s"
+    [snapshot_space_insufficient]="No hay espacio suficiente en %s: se necesitan %s y hay %s"
+    [snapshot_restore_estimate]="Datos a restaurar: %s; espacio libre en el destino: %s"
+    [snapshot_restore_space_insufficient]="No hay espacio suficiente en %s: se necesitan %s y hay %s"
+    [snapshot_raw_overwrite_notice]="La restauración raw sobrescribe toda la partición; no hace falta formatearla por separado."
+    [snapshot_created]="Snapshot %s creado: %s"
+    [snapshot_backup_failed]="No se pudo escribir el archivo del snapshot: %s"
+    [snapshot_restore_prompt]="¿Restaurar el snapshot %s en %s? Esto sobrescribe datos de Windows. [s/N]: "
+    [snapshot_restore_cancelled]="Restauración cancelada."
+    [snapshot_restore_starting]="Restaurando el snapshot %s en %s..."
+    [snapshot_restored]="Snapshot %s restaurado."
+    [snapshot_restore_failed]="No se pudo restaurar el snapshot en %s."
+    [snapshot_mode_mismatch]="El snapshot %s no es del tipo %s."
+    [snapshot_target_too_small]="El snapshot necesita %s bytes pero la partición de destino tiene %s bytes."
+    [snapshot_action_label]="Acción del snapshot: %s"
+    [snapshot_mode_label]="Modo del snapshot: %s"
+    [snapshot_target_label]="Partición Windows: %s"
+    [snapshot_name_label]="Snapshot: %s"
+    [snapshot_storage_label]="Almacenamiento: %s"
 
     # Gestor de entradas de arranque UEFI
     [uefi_unavailable]="El firmware UEFI no está disponible (falta /sys/firmware/efi)."

@@ -85,6 +85,16 @@ VED_INSTALL_IMAGE_INDEX=""
 VED_INSTALL_IMAGE_NAME=""
 VED_INSTALL_APPLY_ACTUAL=""
 
+# Windows partition snapshots (tar files or raw dd images)
+VED_SNAPSHOT_ACTION="${VED_SNAPSHOT_ACTION:-}"
+VED_SNAPSHOT_MODE="${VED_SNAPSHOT_MODE:-files}"
+VED_SNAPSHOT_MODE_SET="${VED_SNAPSHOT_MODE_SET:-0}"
+VED_SNAPSHOT_NAME="${VED_SNAPSHOT_NAME:-}"
+VED_SNAPSHOT_STORAGE="${VED_SNAPSHOT_STORAGE:-}"
+VED_SNAPSHOT_PARTITION="${VED_SNAPSHOT_PARTITION:-}"
+VED_SNAPSHOT_LIST="${VED_SNAPSHOT_LIST:-0}"
+VED_SNAPSHOT_COMPRESS="${VED_SNAPSHOT_COMPRESS:-1}"
+
 # UEFI boot entry manager (efibootmgr backend)
 VED_BOOT_ENTRY="${VED_BOOT_ENTRY:-}"
 VED_UEFI_DELETE_WINDOWS="${VED_UEFI_DELETE_WINDOWS:-0}"
@@ -413,7 +423,7 @@ ensure_root() {
 
     info "$(t rerun_sudo)"
     exec sudo \
-        --preserve-env=DISPLAY,WAYLAND_DISPLAY,XAUTHORITY,XDG_RUNTIME_DIR,XDG_SESSION_TYPE,DBUS_SESSION_BUS_ADDRESS,VED_LANG,LANG,LC_ALL,LC_MESSAGES,VED_BACKEND,VED_CONFIG,VED_ASSUME_YES,VED_VERBOSE,VED_NO_INSTALL,VED_KEEP_TEMP,VED_SHELL,VED_SHELL_SET,VED_WINDOWS_WRITE,VED_WINDOWS_DRIVE,VED_WINDOWS_WRITE_SET,VED_UPDATE_AUTO,VED_UPDATE_KB,VED_UPDATE_SHOW_STATUS,VED_UPDATE_VM,VED_UPDATE_MANUAL,VED_IMAGE,VED_ESP,VED_DOCKER_STORAGE,VED_DOCKER_RESET,VED_DOCKER_LIST,VED_DOCKER_PRUNE,VED_INSTALL_SOURCE,VED_INSTALL_WIM,VED_INSTALL_PARTITION,VED_INSTALL_EDITION,VED_INSTALL_USER,VED_INSTALL_STORAGE,VED_INSTALL_BCD_SYS,VED_INSTALL_PASSWORD_FILE,VED_INSTALL_FORMAT,VED_INSTALL_PREPARE,VED_INSTALL_NO_BCD,VED_INSTALL_APPLY_MODE,VED_BOOT_ENTRY,VED_UEFI_DELETE_WINDOWS,VED_UEFI_LIST_ONLY \
+        --preserve-env=DISPLAY,WAYLAND_DISPLAY,XAUTHORITY,XDG_RUNTIME_DIR,XDG_SESSION_TYPE,DBUS_SESSION_BUS_ADDRESS,VED_LANG,LANG,LC_ALL,LC_MESSAGES,VED_BACKEND,VED_CONFIG,VED_ASSUME_YES,VED_VERBOSE,VED_NO_INSTALL,VED_KEEP_TEMP,VED_SHELL,VED_SHELL_SET,VED_WINDOWS_WRITE,VED_WINDOWS_DRIVE,VED_WINDOWS_WRITE_SET,VED_UPDATE_AUTO,VED_UPDATE_KB,VED_UPDATE_SHOW_STATUS,VED_UPDATE_VM,VED_UPDATE_MANUAL,VED_IMAGE,VED_ESP,VED_DOCKER_STORAGE,VED_DOCKER_RESET,VED_DOCKER_LIST,VED_DOCKER_PRUNE,VED_INSTALL_SOURCE,VED_INSTALL_WIM,VED_INSTALL_PARTITION,VED_INSTALL_EDITION,VED_INSTALL_USER,VED_INSTALL_STORAGE,VED_INSTALL_BCD_SYS,VED_INSTALL_PASSWORD_FILE,VED_INSTALL_FORMAT,VED_INSTALL_PREPARE,VED_INSTALL_NO_BCD,VED_INSTALL_APPLY_MODE,VED_SNAPSHOT_ACTION,VED_SNAPSHOT_MODE,VED_SNAPSHOT_MODE_SET,VED_SNAPSHOT_NAME,VED_SNAPSHOT_STORAGE,VED_SNAPSHOT_PARTITION,VED_SNAPSHOT_LIST,VED_SNAPSHOT_COMPRESS,VED_BOOT_ENTRY,VED_UEFI_DELETE_WINDOWS,VED_UEFI_LIST_ONLY \
         -- "$VED_MAIN" "$@"
 }
 
@@ -901,6 +911,68 @@ parse_cli() {
             --apply-mode=*)
                 VED_INSTALL_APPLY_MODE="${arg#*=}"
                 ;;
+            --snapshot-action|--snapshot-mode|--snapshot-name|--snapshot-storage|--snapshot-partition)
+                VED_BACKEND="snapshot"
+                VED_BACKEND_SET=1
+                case "$arg" in
+                    --snapshot-action) VED_SNAPSHOT_ACTION="${2:-}" ;;
+                    --snapshot-mode) VED_SNAPSHOT_MODE="${2:-}" ; VED_SNAPSHOT_MODE_SET=1 ;;
+                    --snapshot-name) VED_SNAPSHOT_NAME="${2:-}" ;;
+                    --snapshot-storage) VED_SNAPSHOT_STORAGE="${2:-}" ;;
+                    --snapshot-partition) VED_SNAPSHOT_PARTITION="${2:-}" ;;
+                esac
+                shift
+                ;;
+            --snapshot-action=*)
+                VED_BACKEND="snapshot"
+                VED_BACKEND_SET=1
+                VED_SNAPSHOT_ACTION="${arg#*=}"
+                ;;
+            --snapshot-mode=*)
+                VED_BACKEND="snapshot"
+                VED_BACKEND_SET=1
+                VED_SNAPSHOT_MODE="${arg#*=}"
+                VED_SNAPSHOT_MODE_SET=1
+                ;;
+            --snapshot-name=*)
+                VED_BACKEND="snapshot"
+                VED_BACKEND_SET=1
+                VED_SNAPSHOT_NAME="${arg#*=}"
+                ;;
+            --snapshot-storage=*)
+                VED_BACKEND="snapshot"
+                VED_BACKEND_SET=1
+                VED_SNAPSHOT_STORAGE="${arg#*=}"
+                ;;
+            --snapshot-partition=*)
+                VED_BACKEND="snapshot"
+                VED_BACKEND_SET=1
+                VED_SNAPSHOT_PARTITION="${arg#*=}"
+                ;;
+            --list-snapshots|--snapshot-list)
+                VED_BACKEND="snapshot"
+                VED_BACKEND_SET=1
+                VED_SNAPSHOT_LIST=1
+                ;;
+            --restore)
+                VED_BACKEND="snapshot"
+                VED_BACKEND_SET=1
+                VED_SNAPSHOT_ACTION="restore"
+                VED_SNAPSHOT_NAME="${2:-}"
+                shift
+                ;;
+            --restore=*)
+                VED_BACKEND="snapshot"
+                VED_BACKEND_SET=1
+                VED_SNAPSHOT_ACTION="restore"
+                VED_SNAPSHOT_NAME="${arg#*=}"
+                ;;
+            --snapshot-compress)
+                VED_SNAPSHOT_COMPRESS=1
+                ;;
+            --snapshot-no-compress)
+                VED_SNAPSHOT_COMPRESS=0
+                ;;
             --auto)
                 VED_UPDATE_AUTO=1
                 ;;
@@ -1005,21 +1077,36 @@ parse_cli() {
     done
 
     case "${VED_BACKEND,,}" in
-        qemu|chroot|nspawn|docker|install|install_config|uefi) VED_BACKEND="${VED_BACKEND,,}" ;;
+        qemu|chroot|nspawn|docker|install|install_config|snapshot|uefi) VED_BACKEND="${VED_BACKEND,,}" ;;
         oci|docker-image) VED_BACKEND="docker" ;;
         powershell|pwsh|windows) VED_BACKEND="powershell" ;;
         install-windows|windows-install|wininstall|wintogo) VED_BACKEND="install" ;;
         install-config|configure-install|config-install|windows-config) VED_BACKEND="install_config" ;;
+        snap|windows-snapshot|win-snapshot|backup|restore) VED_BACKEND="snapshot" ;;
         efi|efibootmgr|boot-manager|bootmanager) VED_BACKEND="uefi" ;;
         *) die "$(t backend_invalid "$VED_BACKEND")" ;;
     esac
 
-    # -p is the general partition flag; the Windows installation backends use
-    # it as an alias for their target partition.
-    if [[ "$VED_BACKEND" == "install" || "$VED_BACKEND" == "install_config" ]] &&
+    # -p is the general partition flag; the Windows installation and snapshot
+    # backends use it as an alias for their target partition.
+    if [[ "$VED_BACKEND" == "install" || "$VED_BACKEND" == "install_config" ||
+          "$VED_BACKEND" == "snapshot" ]] &&
        [[ -z "$VED_INSTALL_PARTITION" && -n "$VED_ROOT_PARTITION" ]]; then
         VED_INSTALL_PARTITION="$VED_ROOT_PARTITION"
     fi
+    if [[ "$VED_BACKEND" == "snapshot" && -z "$VED_SNAPSHOT_PARTITION" &&
+          -n "$VED_INSTALL_PARTITION" ]]; then
+        VED_SNAPSHOT_PARTITION="$VED_INSTALL_PARTITION"
+    fi
+
+    case "${VED_SNAPSHOT_ACTION,,}" in
+        ""|backup|save|create|restore|load|list|ls) : ;;
+        *) die "$(t snapshot_action_invalid "$VED_SNAPSHOT_ACTION")" ;;
+    esac
+    case "${VED_SNAPSHOT_MODE,,}" in
+        files|file|fs|tar|raw|image|block|dd) : ;;
+        *) die "$(t snapshot_mode_invalid "$VED_SNAPSHOT_MODE")" ;;
+    esac
 
     # The VM update mode still stages from the Windows partition through the
     # PowerShell backend; only the apply/reboot phase moves into QEMU/KVM.
@@ -1211,7 +1298,8 @@ ved_main() {
         run_args+=(--backend "$VED_BACKEND")
 
         if [[ "$VED_BACKEND" != "docker" && "$VED_BACKEND" != "install" &&
-              "$VED_BACKEND" != "install_config" && "$VED_BACKEND" != "uefi" &&
+              "$VED_BACKEND" != "install_config" && "$VED_BACKEND" != "snapshot" &&
+              "$VED_BACKEND" != "uefi" &&
               -z "$VED_DISK" && -z "$VED_ROOT_PARTITION" ]]; then
             select_disk
             run_args+=(--disk "$VED_DISK")
@@ -1263,6 +1351,21 @@ ved_main() {
         fi
     fi
 
+    if [[ "$VED_BACKEND" == "snapshot" && -t 0 ]]; then
+        if [[ -z "$VED_DISK" && -n "$VED_SNAPSHOT_PARTITION" ]]; then
+            VED_DISK="$(install_disk_parent "$VED_SNAPSHOT_PARTITION")"
+            run_args+=(--disk "$VED_DISK")
+        elif [[ -z "$VED_DISK" ]]; then
+            select_disk
+            run_args+=(--disk "$VED_DISK")
+        fi
+        if [[ -z "$VED_SNAPSHOT_PARTITION" ]]; then
+            select_snapshot_partition
+            VED_SNAPSHOT_PARTITION="$VED_INSTALL_PARTITION"
+            run_args+=(--snapshot-partition "$VED_SNAPSHOT_PARTITION")
+        fi
+    fi
+
     if [[ "$VED_UPDATE_VM" -eq 1 && -z "$VED_DISK" &&
           -z "$VED_ROOT_PARTITION" ]]; then
         if [[ -t 0 ]]; then
@@ -1280,7 +1383,7 @@ ved_main() {
 
     if [[ "$VED_BACKEND" != "qemu" && "$VED_BACKEND" != "powershell" &&
           "$VED_BACKEND" != "install" && "$VED_BACKEND" != "install_config" &&
-          "$VED_BACKEND" != "uefi" && -t 0 ]]; then
+          "$VED_BACKEND" != "snapshot" && "$VED_BACKEND" != "uefi" && -t 0 ]]; then
         select_session
         run_args+=(--session "$VED_SESSION")
         if [[ "$VED_SESSION" == "app" || "$VED_SESSION" == "desktop" ]]; then
@@ -1306,6 +1409,12 @@ ved_main() {
         [[ "$VED_ARCH" == "auto" ]] || run_args+=(--arch "$VED_ARCH")
     fi
 
+    # Listing snapshots is read-only and works with the invoking user's cache.
+    if [[ "$VED_BACKEND" == "snapshot" && "$VED_SNAPSHOT_LIST" -eq 1 ]]; then
+        snapshot_list_snapshots
+        return 0
+    fi
+
     ensure_root "${run_args[@]}"
 
     detect_platform
@@ -1322,6 +1431,7 @@ ved_main() {
         powershell) backend_powershell ;;
         install) backend_install ;;
         install_config) backend_install_config ;;
+        snapshot) backend_snapshot ;;
         uefi) backend_uefi ;;
     esac
 }

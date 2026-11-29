@@ -64,6 +64,7 @@ select_backend() {
     printf '  6) %s\n' "$(t backend_install)"
     printf '  7) %s\n' "$(t backend_uefi)"
     printf '  8) %s\n' "$(t backend_install_config)"
+    printf '  9) %s\n' "$(t backend_snapshot)"
     echo
 
     option="$(ask "$(t select_backend_prompt)" "1")"
@@ -76,6 +77,7 @@ select_backend() {
         6) VED_BACKEND="install" ;;
         7) VED_BACKEND="uefi" ;;
         8) VED_BACKEND="install_config" ;;
+        9) VED_BACKEND="snapshot" ;;
         *) die "$(t invalid_option)" ;;
     esac
     VED_BACKEND_SET=1
@@ -237,6 +239,114 @@ select_install_config_partition() {
     VED_INSTALL_PARTITION="${partitions[$((option - 1))]}"
     info "$(t selected_partition)"
     printf '  %s\n' "$VED_INSTALL_PARTITION"
+}
+
+select_snapshot_partition() {
+    local title_key="${1:-snapshot_partition_title}"
+    local prompt_key="${2:-snapshot_partition_prompt}"
+    local -a partitions=()
+    local part info_line option index
+
+    [[ -b "$VED_DISK" ]] || die "$(t disk_missing "$VED_DISK")"
+    mapfile -t partitions < <(windows_partition_candidates "$VED_DISK")
+    ((${#partitions[@]} > 0)) || die "$(t windows_no_partition "$VED_DISK")"
+
+    if ((${#partitions[@]} == 1)); then
+        VED_INSTALL_PARTITION="${partitions[0]}"
+        VED_SNAPSHOT_PARTITION="${partitions[0]}"
+        printf '%s\n' "$VED_SNAPSHOT_PARTITION"
+        return
+    fi
+
+    echo
+    info "$(t "$title_key")"
+    echo
+    for index in "${!partitions[@]}"; do
+        part="${partitions[$index]}"
+        info_line="$(lsblk -dnpo SIZE,FSTYPE,LABEL "$part" 2>/dev/null | tr -s ' ' || true)"
+        printf '  %d) %s - %s\n' "$((index + 1))" "$part" "$info_line"
+    done
+    echo
+
+    while true; do
+        option="$(ask "$(t "$prompt_key")" "1")"
+        if [[ "$option" =~ ^[0-9]+$ ]] &&
+            ((option >= 1 && option <= ${#partitions[@]})); then
+            break
+        fi
+        warn "$(t invalid_selection)"
+    done
+
+    VED_INSTALL_PARTITION="${partitions[$((option - 1))]}"
+    VED_SNAPSHOT_PARTITION="$VED_INSTALL_PARTITION"
+    info "$(t selected_partition)"
+    printf '  %s\n' "$VED_SNAPSHOT_PARTITION"
+}
+
+select_snapshot_restore_target() {
+    select_snapshot_partition \
+        snapshot_restore_target_title snapshot_restore_target_prompt
+}
+
+select_snapshot_action() {
+    local option
+
+    echo
+    info "$(t snapshot_action_title)"
+    printf '  1) %s\n' "$(t snapshot_action_backup)"
+    printf '  2) %s\n' "$(t snapshot_action_restore)"
+    printf '  3) %s\n' "$(t snapshot_action_list)"
+    echo
+
+    option="$(ask "$(t snapshot_action_prompt)" "1")"
+    case "$option" in
+        1) VED_SNAPSHOT_ACTION="backup" ;;
+        2) VED_SNAPSHOT_ACTION="restore" ;;
+        3) VED_SNAPSHOT_ACTION="list" ;;
+        *) die "$(t invalid_option)" ;;
+    esac
+}
+
+select_snapshot_mode() {
+    local option
+
+    echo
+    info "$(t snapshot_mode_title)"
+    printf '  1) %s\n' "$(t snapshot_mode_files)"
+    printf '  2) %s\n' "$(t snapshot_mode_raw)"
+    echo
+
+    option="$(ask "$(t snapshot_mode_prompt)" "1")"
+    case "$option" in
+        1) VED_SNAPSHOT_MODE="files" ;;
+        2) VED_SNAPSHOT_MODE="raw" ;;
+        *) die "$(t invalid_option)" ;;
+    esac
+    VED_SNAPSHOT_MODE_SET=1
+}
+
+select_snapshot_name() {
+    local -a files=()
+    local file option
+
+    snapshot_prepare_storage
+    mapfile -t files < <(snapshot_meta_files)
+    ((${#files[@]} > 0)) || die "$(t snapshot_list_empty "$VED_SNAPSHOT_STORAGE_DIR")"
+
+    snapshot_list_snapshots
+    echo
+    while true; do
+        option="$(ask "$(t snapshot_select_prompt)" "1")"
+        if [[ "$option" =~ ^[0-9]+$ ]] &&
+            ((option >= 1 && option <= ${#files[@]})); then
+            break
+        fi
+        warn "$(t invalid_selection)"
+    done
+
+    file="${files[$((option - 1))]}"
+    VED_SNAPSHOT_META="$VED_SNAPSHOT_STORAGE_DIR/$file"
+    VED_SNAPSHOT_NAME="$(snapshot_read_meta "$VED_SNAPSHOT_META" id)"
 }
 
 select_install_esp() {
@@ -579,6 +689,13 @@ show_configuration() {
     if [[ "$VED_BACKEND" == "install_config" ]]; then
         msg install_target_label "${VED_INSTALL_PARTITION:-}"
         msg install_user_label "${VED_INSTALL_USER:-}"
+    fi
+    if [[ "$VED_BACKEND" == "snapshot" ]]; then
+        msg snapshot_action_label "${VED_SNAPSHOT_ACTION:-}"
+        msg snapshot_mode_label "${VED_SNAPSHOT_MODE:-}"
+        msg snapshot_target_label "${VED_SNAPSHOT_PARTITION:-}"
+        msg snapshot_name_label "${VED_SNAPSHOT_NAME:-}"
+        msg snapshot_storage_label "${VED_SNAPSHOT_STORAGE:-$(snapshot_storage_dir)}"
     fi
     if [[ -n "$VED_IMAGE" ]]; then
         msg image_label "$VED_IMAGE"

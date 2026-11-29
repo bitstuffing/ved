@@ -364,6 +364,10 @@ ensure_dependencies() {
         install_config)
             required=(util_linux coreutils findutils ntfs_3g reged chntpw sampasswd)
             ;;
+        snapshot)
+            required=(util_linux coreutils findutils ntfs_3g tar)
+            optional=(zstd)
+            ;;
         uefi)
             required=(efibootmgr)
             ;;

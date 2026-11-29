@@ -1001,7 +1001,29 @@ run_locale_messages() (
                     install_config_user_missing install_config_hint install_user_label \
                     install_password_prompt install_account_password_invalid \
                     install_firstboot_failed install_config_preparing \
-                    install_config_staged; do
+                    install_config_staged backend_snapshot \
+                    snapshot_action_title snapshot_action_backup snapshot_action_restore \
+                    snapshot_action_list snapshot_action_prompt snapshot_mode_title \
+                    snapshot_mode_files snapshot_mode_raw snapshot_mode_prompt \
+                    snapshot_partition_title \
+                    snapshot_partition_prompt snapshot_select_prompt \
+                    snapshot_restore_target_title snapshot_restore_target_prompt \
+                    snapshot_format_target_prompt snapshot_formatting_target \
+                    snapshot_format_failed snapshot_name_prompt \
+                    snapshot_action_required snapshot_action_invalid snapshot_mode_invalid \
+                    snapshot_partition_required snapshot_partition_invalid \
+                    snapshot_partition_mounted snapshot_storage_failed \
+                    snapshot_storage_conflict snapshot_name_required snapshot_not_found \
+                    snapshot_archive_missing snapshot_list_title snapshot_list_header \
+                    snapshot_list_empty snapshot_creating snapshot_estimate \
+                    snapshot_space_insufficient snapshot_restore_estimate \
+                    snapshot_restore_space_insufficient snapshot_raw_overwrite_notice \
+                    snapshot_created \
+                    snapshot_backup_failed snapshot_restore_prompt snapshot_restore_cancelled \
+                    snapshot_restore_starting snapshot_restored snapshot_restore_failed \
+                    snapshot_mode_mismatch snapshot_target_too_small snapshot_action_label \
+                    snapshot_mode_label snapshot_target_label snapshot_name_label \
+                    snapshot_storage_label; do
             [[ "$(t "$key")" != "$key" ]]
         done
     }
@@ -1085,6 +1107,18 @@ run_cli_parsing() (
     [[ "$VED_BACKEND" == "install_config" ]]
     [[ "$VED_INSTALL_PARTITION" == "/dev/sdb3" ]]
     [[ "$VED_INSTALL_USER" == "bit" ]]
+
+    VED_SNAPSHOT_MODE_SET=0
+    parse_cli --restore before-update --target-partition /dev/sdb4
+    [[ "$VED_BACKEND" == "snapshot" ]]
+    [[ "$VED_SNAPSHOT_ACTION" == "restore" ]]
+    [[ "$VED_SNAPSHOT_NAME" == "before-update" ]]
+    [[ "$VED_SNAPSHOT_PARTITION" == "/dev/sdb4" ]]
+    [[ "$VED_SNAPSHOT_MODE_SET" -eq 0 ]]
+
+    parse_cli --snapshot-mode=raw --snapshot-name test
+    [[ "$VED_SNAPSHOT_MODE" == "raw" ]]
+    [[ "$VED_SNAPSHOT_MODE_SET" -eq 1 ]]
 )
 
 run_session_helpers() (
@@ -1722,6 +1756,176 @@ run_install_config() (
     grep -Fq 'VEDConfigure' "$run_dir/install-oobe-software.reg"
 )
 
+run_snapshot_helpers() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    # shellcheck source=../lib/ui.sh
+    source "$PROJECT_ROOT/lib/ui.sh"
+    t() { printf '%s' "$1"; }
+    info() { :; }
+    warn() { :; }
+    die() { printf 'die: %s\n' "$*" >&2; exit 1; }
+    ask() { printf '%s' "$VED_TEST_ANSWER"; }
+    have() {
+        [[ "$1" == "zstd" ]] && return 1
+        return 0
+    }
+    local -a printed=() tar_args_seen=()
+    local tar_c_dir="" tar_archive=""
+    print_command() {
+        printed+=("$*")
+        printf '%s\n' "$*"
+    }
+    windows_existing_mountpoint() { printf ''; }
+    # Simulate the real helper: status text on stdout, path in a global.
+    windows_mount_partition() {
+        printf 'Usando el punto de montaje existente: %s\n' "$VED_TEST_MOUNT"
+        VED_WINDOWS_MOUNT="$VED_TEST_MOUNT"
+    }
+    tar() {
+        local i j arg
+        tar_args_seen=("$@")
+        for ((i = 1; i <= $#; i++)); do
+            arg="${!i}"
+            case "$arg" in
+                -C) j=$((i + 1)); tar_c_dir="${!j}" ;;
+                -cf) j=$((i + 1)); tar_archive="${!j}" ;;
+            esac
+        done
+        : >"$tar_archive"
+    }
+    windows_volume_writable() { return 0; }
+    findmnt() { printf ''; }
+    blockdev() { printf '1048576\n'; }
+
+    # shellcheck source=../lib/backends/snapshot.sh
+    source "$PROJECT_ROOT/lib/backends/snapshot.sh"
+    snapshot_assert_partition() { :; }
+
+    local storage="$TMPDIR_TEST/snapshot-storage"
+    local fake_part="$TMPDIR_TEST/snapshot-fake-part"
+    local meta output
+    mkdir -p "$storage"
+    printf 'windows-snapshot-data' >"$fake_part"
+
+    VED_SNAPSHOT_STORAGE="$storage"
+    VED_SNAPSHOT_STORAGE_DIR="$storage"
+    VED_SNAPSHOT_NAME="roundtrip"
+    VED_SNAPSHOT_COMPRESS=0
+    VED_SNAPSHOT_PARTITION="$fake_part"
+    VED_TEST_MOUNT="$TMPDIR_TEST/snapshot-mount"
+    mkdir -p "$VED_TEST_MOUNT"
+    VED_DRY_RUN=0
+    VED_ASSUME_YES=1
+
+    [[ "$(snapshot_sanitize_name 'Mi copia 2026')" == "Mi_copia_2026" ]]
+    [[ "$(snapshot_sanitize_name 'a/b&c')" == "a_b_c" ]]
+
+    VED_TEST_ANSWER=2
+    select_snapshot_mode
+    [[ "$VED_SNAPSHOT_MODE" == "raw" ]]
+    [[ "$VED_SNAPSHOT_MODE_SET" -eq 1 ]]
+    VED_SNAPSHOT_MODE="files"
+    VED_SNAPSHOT_MODE_SET=0
+
+    VED_ASSUME_YES=1
+    if snapshot_confirm_format_target; then
+        return 1
+    fi
+    VED_ASSUME_YES=0
+    VED_TEST_ANSWER=n
+    if snapshot_confirm_format_target; then
+        return 1
+    fi
+    VED_TEST_ANSWER=s
+    snapshot_confirm_format_target || return 1
+
+    if (
+        df() { printf '0\n'; }
+        die() { printf 'die: %s\n' "$*" >&2; exit 1; }
+        snapshot_check_target_space "$VED_TEST_MOUNT" 1
+    ); then
+        return 1
+    fi
+    VED_ASSUME_YES=1
+
+    : >"$storage/sample.tar"
+    snapshot_write_meta "sample" "sample" "files" "/dev/sdb3" \
+        "$storage/sample.tar" "none" "0"
+    [[ "$(snapshot_read_meta "$storage/sample.meta" mode)" == "files" ]]
+    snapshot_resolve_snapshot "sample"
+    [[ "$VED_SNAPSHOT_META_MODE" == "files" ]]
+    [[ "$VED_SNAPSHOT_ARCHIVE" == "$storage/sample.tar" ]]
+    output="$(snapshot_list_snapshots)"
+    [[ "$output" == *sample* ]]
+
+    # A snapshot whose display name equals its id must not make the listing
+    # return failure; that used to abort the interactive restore flow.
+    local same_id_storage="$TMPDIR_TEST/snapshot-same-id"
+    mkdir -p "$same_id_storage"
+    : >"$same_id_storage/only.tar"
+    VED_SNAPSHOT_STORAGE="$same_id_storage"
+    VED_SNAPSHOT_STORAGE_DIR="$same_id_storage"
+    snapshot_write_meta "only" "only" "files" "/dev/sdb3" \
+        "$same_id_storage/only.tar" "none" "0"
+    snapshot_list_snapshots || return 1
+    VED_TEST_ANSWER=1
+    select_snapshot_name
+    [[ "$VED_SNAPSHOT_NAME" == "only" ]]
+    VED_SNAPSHOT_STORAGE="$storage"
+    VED_SNAPSHOT_STORAGE_DIR="$storage"
+
+    # A raw snapshot must be byte-for-byte restorable.
+    snapshot_raw_backup
+    meta="$(snapshot_find_snapshot "roundtrip")"
+    [[ -n "$meta" ]]
+    [[ "$(snapshot_read_meta "$meta" mode)" == "raw" ]]
+    printf 'CHANGED' >"$fake_part"
+    snapshot_raw_restore
+    cmp -s "$fake_part" <(printf 'windows-snapshot-data')
+
+    # A files backup must pass only the mount path to tar, even when the mount
+    # helper prints status messages to stdout.
+    VED_SNAPSHOT_NAME="files-test"
+    snapshot_files_backup
+    [[ "$tar_c_dir" == "$VED_TEST_MOUNT" ]]
+    if printf '%s\n' "${tar_args_seen[@]}" | grep -Eq '^--(acls|xattrs)$'; then
+        return 1
+    fi
+    meta="$(snapshot_find_snapshot "files-test")"
+    [[ "$(snapshot_read_meta "$meta" mode)" == "files" ]]
+    VED_SNAPSHOT_NAME="roundtrip"
+
+    # A failing tar must abort the backup with a clear error.
+    if (
+        die() { printf 'die: %s\n' "$*" >&2; exit 1; }
+        tar() { return 2; }
+        VED_SNAPSHOT_NAME="failing"
+        snapshot_files_backup
+    ); then
+        return 1
+    fi
+
+    # Dry run only prints the destructive commands.
+    printed=()
+    VED_DRY_RUN=1
+    VED_SNAPSHOT_NAME="dry-run"
+    snapshot_raw_backup
+    [[ "${printed[*]}" == *dd* ]]
+    VED_DRY_RUN=0
+
+    # A mounted raw target is refused.
+    windows_existing_mountpoint() { printf '/mnt/windows'; }
+    if (
+        die() { printf 'die: %s\n' "$*" >&2; exit 1; }
+        snapshot_assert_unmounted
+    ); then
+        return 1
+    fi
+    windows_existing_mountpoint() { printf ''; }
+)
+
 run_uefi_backend_helpers() (
     set -e
     # shellcheck source=../lib/core.sh
@@ -2274,6 +2478,18 @@ run_ved install_source_conflict 1 'Use either --iso or --wim' --backend install 
     --iso /tmp/a.iso --wim /tmp/b.wim --version
 run_ved install_invalid_apply_mode 1 'Invalid WIM apply mode' --backend install --apply-mode bogus --version
 run_ved install_invalid_edition 1 'Invalid Windows edition' --backend install --edition '../bad' --version
+run_ved snapshot_backend_alias 0 'ved 2.1.0' --backend snapshot --version
+run_ved snapshot_backend_alias_short 0 'ved 2.1.0' --backend snap --version
+run_ved snapshot_backend_alias_restore 0 'ved 2.1.0' --backend restore --version
+run_ved snapshot_options_accepted 0 'ved 2.1.0' --backend snapshot \
+    --snapshot-action backup --snapshot-mode files --snapshot-name test \
+    --snapshot-storage /tmp/snapshots --snapshot-partition /dev/sdb3 --version
+run_ved snapshot_restore_option 0 'ved 2.1.0' --restore test --target-partition /dev/sdb3 --version
+run_ved snapshot_list_option 0 'ved 2.1.0' --list-snapshots --version
+run_ved snapshot_invalid_action 1 'Invalid snapshot action' --backend snapshot --snapshot-action bogus --version
+run_ved snapshot_invalid_mode 1 'Invalid snapshot mode' --backend snapshot --snapshot-mode bogus --version
+run_ved help_snapshot 0 'Back up or restore a Windows partition' --help
+run_ved help_snapshot_storage 0 '--snapshot-storage DIR' --help
 run_ved uefi_backend_alias 0 'ved 2.1.0' --backend efibootmgr --version
 run_ved uefi_backend_alias_boot_manager 0 'ved 2.1.0' --backend boot-manager --version
 run_ved uefi_options_accepted 0 'ved 2.1.0' --backend uefi --boot-entry boot0002 \
@@ -2302,6 +2518,7 @@ run_case 'shell auto VM menu' run_shell_auto_vm_menu
 run_case 'shell manual update menu' run_shell_manual_menu
 run_case 'install backend helpers' run_install_helpers
 run_case 'install-config offline account' run_install_config
+run_case 'snapshot backend helpers' run_snapshot_helpers
 run_case 'UEFI boot entry helpers' run_uefi_backend_helpers
 run_case 'install mount checks' run_install_mount_checks
 run_case 'EFI mount reuse' run_efi_mount_reuse

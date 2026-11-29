@@ -34,6 +34,7 @@ deliberate exception), and asks for the administrator password only once.
   - [Installation flow](#installation-flow)
   - [Boot files and first boot](#boot-files-and-first-boot)
   - [Limitations](#limitations)
+- [Windows partition snapshots](#windows-partition-snapshots)
 - [Managing UEFI boot entries](#managing-uefi-boot-entries)
 - [Interactive flow](#interactive-flow)
 - [USB devices (webcam, Bluetooth/AirPods, phones)](#usb-devices-webcam-bluetoothairpods-phones)
@@ -135,6 +136,7 @@ dependencies are:
 | Windows shell (powershell backend) | `pwsh` (PowerShell 7) — **not auto-installed**, see below; not needed for `--auto` |
 | Windows installation (install backend) | `wimlib-imagex` / `wimapply` (`wimtools`, `wimlib-utils`, `wimlib`), `ntfs-3g`, `mkfs.ntfs`, `mkfs.vfat`, `efibootmgr` (to register the UEFI boot entry), `curl` or `wget` for downloads, `sgdisk` (optional, for `--prepare-disk`); BCD-SYS is downloaded automatically (or pass `--bcd-sys`) |
 | Existing Windows configuration (install-config backend) | `ntfs-3g`, `chntpw` (`chntpw`, `reged`, `sampasswd`) to edit the offline SAM and hives |
+| Windows snapshots (snapshot backend) | `ntfs-3g`, `tar`, `dd` (coreutils), `blockdev` (util-linux); `zstd` is optional for compressed archives/images |
 | Automatic Windows Update (`--auto`) | `curl` or `wget`, `efibootmgr`, `systemctl`, `iconv`; a missing Windows Boot Manager entry is created from the selected disk's EFI partition |
 | Automatic Windows Update in a VM (`--auto-vm`) | `curl` or `wget`, `qemu-img`/`qemu-nbd`, QEMU/KVM, OVMF, `mkfs.vfat` and `iconv`; **no** `efibootmgr` and no host reboot |
 | NTFS access (powershell backend) | `ntfs-3g` (its `ntfs-3g.probe` gives the safest hibernation check) or kernel `ntfs3` support |
@@ -207,6 +209,7 @@ The tool will:
 | **Windows shell** | `-b powershell` (aliases: `pwsh`, `windows`) | Mounts a Windows partition and opens native PowerShell 7 (`--shell pwsh`), Wine cmd (`--shell cmd`) or the update preparation terminal (`--shell update`). `--auto` checks, downloads and installs updates across a reboot into Windows. `--auto-vm` temporarily uses QEMU/KVM instead, leaving Linux running. |
 | **Windows installation** | `-b install` (aliases: `install-windows`, `windows-install`, `wininstall`, `wintogo`) | Applies a Windows ISO/WIM to a partition of a selected disk with `wimlib` and creates UEFI boot files with BCD-SYS. Runs entirely in the terminal; **no QEMU/KVM is started**. |
 | **Existing Windows configuration** | `-b install-config` (aliases: `configure-install`, `config-install`, `windows-config`) | On an already installed Windows that has booted at least once, enables/promotes an existing SAM user and writes the OOBE-skip registry keys offline. |
+| **Windows partition snapshots** | `-b snapshot` (aliases: `snap`, `windows-snapshot`, `backup`, `restore`) | Backs up an existing Windows partition as a file archive (`files`) or a raw byte-for-byte image (`raw`), with listing and confirmed restore. No QEMU/KVM is started. |
 | **UEFI boot entries** | `-b uefi` (aliases: `efi`, `efibootmgr`, `boot-manager`) | Lists UEFI boot entries and deletes stale ones with `efibootmgr`, including all detected Windows Boot Manager entries. |
 
 For a Windows guest started directly with `-b qemu`, VED checks only the
@@ -802,6 +805,74 @@ changed URL is reported. Interrupted downloads are resumed from the `.part` file
 - BCD-SYS and the Windows image run on the target hardware; out-of-box drivers
   for unusual hardware may need to be injected separately.
 
+## Windows partition snapshots
+
+The `snapshot` backend (interactive option 9) backs up and restores the selected
+**Windows data partition**. It never starts QEMU/KVM. Two formats are available:
+
+- `files` — a `tar` archive of the mounted NTFS filesystem. Pagefile, hibernation
+  file, swapfile, `System Volume Information` and Recycle Bin are skipped.
+  POSIX ACLs and extended attributes are intentionally **not** stored: NTFS/xattr
+  combinations can return `E2BIG` warnings on driver-specific attributes, and a
+  file-level restore cannot reproduce Windows security descriptors anyway.
+  Use `raw` mode when exact metadata must be preserved. Restore is an overlay:
+  files in the archive overwrite the target, but extra files already on the
+  target are **not** deleted.
+- `raw` — a byte-for-byte `dd` image of the partition. Restore overwrites the
+  whole partition, so the target must be at least as large as the snapshot.
+
+Before copying, `snapshot` prints the estimated data size and the free space in
+the snapshot directory. Uncompressed backups are refused when there is not enough
+space; a failed `tar`/`dd` always aborts the run with an explicit error and
+removes the partial archive instead of leaving a partial snapshot marked as valid.
+
+Snapshots are stored in `~/.local/share/ved/windows/snapshots` by default. Each
+snapshot has a `.meta` file recording its name, mode, source partition, size and
+compression. Use `--snapshot-storage DIR` to keep them elsewhere; the storage
+directory must not be on the partition being snapshotted.
+
+```bash
+# Interactive: choose action, format, disk, partition and snapshot name
+sudo ./ved -b snapshot
+
+# File backup of an existing Windows partition
+sudo ./ved -b snapshot --snapshot-action backup --snapshot-mode files \
+  --target-partition /dev/nvme0n1p4 --snapshot-name before-update
+
+# Raw image backup, compressed with zstd when available
+sudo ./ved -b snapshot --snapshot-action backup --snapshot-mode raw \
+  --target-partition /dev/nvme0n1p4 --snapshot-name before-update
+
+# List and restore (the restore format comes from the snapshot metadata)
+sudo ./ved --list-snapshots
+sudo ./ved --restore before-update --target-partition /dev/nvme0n1p4
+
+# Same restore with explicit confirmation disabled and no compression
+sudo ./ved -b snapshot --restore before-update \
+  --target-partition /dev/nvme0n1p4 --snapshot-no-compress -y
+
+# Print the backup commands without executing them
+sudo ./ved -b snapshot --snapshot-action backup --snapshot-mode raw \
+  --target-partition /dev/nvme0n1p4 --dry-run
+```
+
+In interactive restore mode the workflow asks which snapshot to use, then asks
+for the **target disk and partition again** (the restore destination can differ
+from the disk chosen earlier). For `files` restores it then asks whether to
+format the target before extracting; `-y` never auto-formats. Before extracting,
+the free space on the target is compared with the snapshot size and the restore
+is refused if it does not fit. `raw` restores overwrite the whole partition, so
+no separate format is offered.
+
+Shut Windows down cleanly before using `files` mode: Fast Startup / hibernation
+is refused. For `raw` mode the partition must be **unmounted**. Restores ask for
+confirmation unless `-y` is used, and a hibernated or read-only target is
+refused for files restore. Only the Windows partition is included; the EFI
+system partition is not part of the snapshot.
+
+Aliases: `snap`, `windows-snapshot`, `backup` and `restore`. `--restore NAME`
+and `--list-snapshots` automatically select this backend.
+
 ## Managing UEFI boot entries
 
 The `install` backend normally replaces the old `Windows Boot Manager` NVRAM
@@ -1052,7 +1123,7 @@ keypresses, and you never need another terminal to manage the container.
 
 ```
 Common options:
-  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install, install-config or uefi (default: qemu)
+  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install, install-config, snapshot or uefi (default: qemu)
   -L, --lang CODE       Language code: en, es (default: from the environment)
   -d, --disk DEVICE     Physical disk, for example /dev/nvme0n1
   -i, --image REF       Disk image file (QEMU) or OCI image reference (Docker)
@@ -1112,7 +1183,7 @@ Common options:
       --iso PATH|URL    Windows ISO path or direct download URL (install backend)
       --wim PATH        install.wim / install.esd path (install backend)
       --target-partition DEV
-                        Windows partition (install / install-config backend)
+                        Windows partition (install / install-config / snapshot backend)
       --edition INDEX|NAME
                         Windows edition to apply (install backend)
       --install-user NAME
@@ -1126,6 +1197,22 @@ Common options:
       --bcd-sys PATH    Use a local BCD-SYS tool instead of downloading it
       --install-storage DIR
                         Directory for the downloaded ISO and BCD-SYS AppImage
+      --snapshot-action ACTION
+                        snapshot backend: backup, restore or list
+      --snapshot-mode MODE
+                        snapshot backup format: files (tar) or raw (dd image)
+      --snapshot-name NAME
+                        Name for a new snapshot or the snapshot to restore
+      --snapshot-storage DIR
+                        Snapshot directory (default: ~/.local/share/ved/windows/snapshots)
+      --snapshot-partition DEV
+                        Windows partition for the snapshot backend
+      --list-snapshots   List stored snapshots and exit
+      --restore NAME     Restore a snapshot by name or id (implies snapshot backend)
+      --snapshot-compress
+                        Compress snapshots with zstd when available (default)
+      --snapshot-no-compress
+                        Store uncompressed tar/img files
       --boot-entry BootXXXX
                         Delete this UEFI boot entry (uefi backend; comma-separated list allowed)
       --delete-windows-entries
@@ -1267,6 +1354,7 @@ lib/
     chroot.sh           chroot backend and shared chroot session helpers
     docker.sh           Docker/OCI image backend
     nspawn.sh           systemd-nspawn backend
+    snapshot.sh         Windows partition backup/restore (tar files or raw dd image)
     powershell.sh       thin Windows shell backend (pwsh / Wine cmd / update dispatcher)
 locale/
   en.sh                 English messages

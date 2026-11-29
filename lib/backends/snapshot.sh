@@ -130,7 +130,9 @@ snapshot_list_snapshots() {
         size="$(snapshot_read_meta "$meta" size)"
         created="$(snapshot_read_meta "$meta" created)"
         printf '  %-30s %-6s %12s %s\n' "$id" "$mode" "$size" "$created"
-        [[ -n "$name" && "$name" != "$id" ]] && printf '      %s\n' "$name" || true
+        if [[ -n "$name" && "$name" != "$id" ]]; then
+            printf '      %s\n' "$name"
+        fi
     done
     return 0
 }

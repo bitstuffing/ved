@@ -259,6 +259,21 @@ run_windows_helpers() (
     grep -Fq 'Show-VedUpdateHelp' "$script_dir/ved-update-shell.ps1"
     [[ "$dry_output" != *"wine"* ]]
 
+    VED_UPDATE_MANUAL=1
+    helper="$(powershell_write_update_helper)"
+    grep -Fq 'function Show-VedRepairHelp' "$helper"
+    grep -Fq 'function quser' "$helper"
+    grep -Fq 'function Get-VedWindowsUsers' "$helper"
+    grep -Fq 'function Invoke-VedChntpw' "$helper"
+    grep -Fq 'function net {' "$helper"
+    grep -Fq 'function Invoke-VedWindowsTool' "$helper"
+    grep -Fq 'pscustomobject' "$helper"
+    grep -Fq 'Invoke-VedChntpw -u bit "$env:VED_WINDOWS_MOUNT/Windows/System32/config/SAM"' "$helper"
+    [[ "$helper" != *'-ToolArgs @args'* ]]
+    dry_output="$(powershell_run_update "$profile" "$helper" "")"
+    grep -Fq 'Show-VedRepairHelp' "$script_dir/ved-update-shell.ps1"
+    VED_UPDATE_MANUAL=0
+
     HTTPS_PROXY="http://proxy.example:3128"
     dry_output="$(powershell_run_update "$profile" "$helper" "")"
     [[ "$dry_output" == *"HTTPS_PROXY=http://proxy.example:3128"* ]]
@@ -864,6 +879,33 @@ run_shell_auto_menu() (
     [[ "$VED_WINDOWS_WRITE_SET" -eq 1 ]]
 )
 
+run_shell_manual_menu() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    # shellcheck source=../lib/ui.sh
+    source "$PROJECT_ROOT/lib/ui.sh"
+
+    t() { printf '%s' "$1"; }
+    info() { :; }
+    ask() { printf '6'; }
+
+    VED_SHELL="pwsh"
+    VED_UPDATE_MANUAL=0
+    VED_UPDATE_AUTO=0
+    VED_UPDATE_VM=0
+    VED_WINDOWS_WRITE=0
+    VED_WINDOWS_WRITE_SET=0
+    select_shell
+    [[ "$VED_SHELL" == "update" ]]
+    [[ "$VED_UPDATE_MANUAL" -eq 1 ]]
+    [[ "$VED_WINDOWS_WRITE" -eq 1 ]]
+    [[ "$VED_WINDOWS_WRITE_SET" -eq 1 ]]
+    local menu_body
+    menu_body="$(declare -f select_shell)"
+    [[ "$menu_body" == *'shell_update_manual'* ]]
+)
+
 run_shell_auto_vm_menu() (
     set -e
     # shellcheck source=../lib/core.sh
@@ -886,6 +928,23 @@ run_shell_auto_vm_menu() (
     [[ "$VED_UPDATE_VM" -eq 1 ]]
     [[ "$VED_WINDOWS_WRITE" -eq 1 ]]
     [[ "$VED_WINDOWS_WRITE_SET" -eq 1 ]]
+)
+
+run_platform_packages() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    # shellcheck source=../lib/platform.sh
+    source "$PROJECT_ROOT/lib/platform.sh"
+
+    local family
+    for family in debian fedora arch suse alpine void; do
+        VED_PKG_FAMILY="$family"
+        [[ "$(package_name chntpw)" == "chntpw" ]]
+        [[ "$(package_name reged)" == "chntpw" ]]
+        [[ "$(package_name sampasswd)" == "chntpw" ]]
+        [[ "$(package_name samusrgrp)" == "chntpw" ]]
+    done
 )
 
 run_powershell_hint() (
@@ -937,7 +996,12 @@ run_locale_messages() (
                    docker_image_prompt docker_platform_mismatch docker_layer_apply \
                    docker_workdir_missing docker_home_prepared \
                     backend_uefi uefi_entries_title uefi_delete_confirm uefi_action_required \
-                    install_stale_entry_hint; do
+                    install_stale_entry_hint backend_install_config \
+                    install_config_select_partition install_config_account_prompt \
+                    install_config_user_missing install_config_hint install_user_label \
+                    install_password_prompt install_account_password_invalid \
+                    install_firstboot_failed install_config_preparing \
+                    install_config_staged; do
             [[ "$(t "$key")" != "$key" ]]
         done
     }
@@ -1014,6 +1078,13 @@ run_cli_parsing() (
     [[ "$VED_DOCKER_RESET" -eq 1 ]]
     [[ "$VED_DOCKER_LIST" -eq 1 ]]
     [[ "$VED_ARCH" == "aarch64" ]]
+
+    VED_ROOT_PARTITION=""
+    VED_INSTALL_PARTITION=""
+    parse_cli --backend install-config -p /dev/sdb3 --install-user bit
+    [[ "$VED_BACKEND" == "install_config" ]]
+    [[ "$VED_INSTALL_PARTITION" == "/dev/sdb3" ]]
+    [[ "$VED_INSTALL_USER" == "bit" ]]
 )
 
 run_session_helpers() (
@@ -1517,6 +1588,138 @@ run_install_helpers() (
     [[ "$finish_body" == *'VED_ASSUME_YES'* ]]
     install_body="$(declare -f backend_install)"
     [[ "$install_body" == *'install_finish'* ]]
+)
+
+run_install_config() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    t() { printf '%s' "$1"; }
+    info() { :; }
+    warn() { :; }
+    die() { printf 'die: %s\n' "$*" >&2; exit 1; }
+    have() {
+        case "$1" in
+            reged | chntpw | sampasswd) return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+    local -a reged_calls=() chntpw_calls=()
+    reged() {
+        reged_calls+=("$*")
+        printf 'operation SUCCEEDED!\n 0  <hive> - OK\n'
+        return 2
+    }
+    chntpw() {
+        local args="$*" input
+        input="$(cat)"
+        chntpw_calls+=("$args|$input")
+        printf 'Write hive files? (y/n) [n] :  - OK\n'
+    }
+    sampasswd() {
+        [[ "$1" == '-l' ]] || return 0
+        if [[ "${VED_TEST_SAM_USER:-bit}" != 'missing' ]]; then
+            printf '03e9:%s:1:10:18\n' "$VED_TEST_SAM_USER"
+        fi
+        return 0
+    }
+
+    # shellcheck source=../lib/backends/install.sh
+    source "$PROJECT_ROOT/lib/backends/install.sh"
+
+    local mount="$TMPDIR_TEST/config-mount"
+    local run_dir="$TMPDIR_TEST/config-run"
+    mkdir -p "$mount/Windows/System32/config" "$mount/Windows/Panther" "$run_dir"
+    : >"$mount/Windows/System32/config/SOFTWARE"
+    : >"$mount/Windows/System32/config/SYSTEM"
+    : >"$mount/Windows/System32/config/SAM"
+
+    VED_DRY_RUN=0
+    VED_ASSUME_YES=1
+    VED_INSTALL_TARGET_MOUNT="$mount"
+    VED_RUN_DIR="$run_dir"
+    VED_INSTALL_USER='bit'
+    VED_INSTALL_PASSWORD=''
+    VED_INSTALL_PASSWORD_FILE=''
+    VED_TEST_SAM_USER='bit'
+
+    install_validate_account_name 'bit'
+    if install_validate_account_name 'with space'; then
+        return 1
+    fi
+    if install_validate_account_name 'name-with-21-chars12345'; then
+        return 1
+    fi
+
+    # Existing SAM users are enabled and promoted directly offline.
+    install_configure_existing_account
+
+    [[ "${#chntpw_calls[@]}" -eq 1 ]]
+    [[ "${chntpw_calls[0]}" == *'-u bit'* ]]
+    [[ "${chntpw_calls[0]}" == *$'2\n3\ny\nq\ny'* ]]
+    grep -Fq 'OK' "$run_dir/install-chntpw.log"
+
+    [[ "${#reged_calls[@]}" -eq 2 ]]
+    [[ "${reged_calls[0]}" == *'HKEY_LOCAL_MACHINE\SOFTWARE'* ]]
+    [[ "${reged_calls[1]}" == *'HKEY_LOCAL_MACHINE\SYSTEM'* ]]
+    grep -Fq '"BypassNRO"=dword:00000001' "$run_dir/install-oobe-software.reg"
+    grep -Fq '"SkipMachineOOBE"=dword:00000001' "$run_dir/install-oobe-software.reg"
+    grep -Fq '"AutoAdminLogon"="0"' "$run_dir/install-oobe-software.reg"
+    grep -Fq '"setup.exe"=dword:00000003' "$run_dir/install-oobe-system.reg"
+    grep -Fq '"SetupType"=dword:00000000' "$run_dir/install-oobe-system.reg"
+    grep -Fq '"SystemSetupInProgress"=dword:00000000' "$run_dir/install-oobe-system.reg"
+
+    # The direct offline path does not stage a first-boot script.
+    [[ ! -e "$mount/Windows/Setup/Scripts/ved-configure.cmd" ]]
+    [[ ! -e "$mount/Windows/Setup/Scripts/SetupComplete.cmd" ]]
+
+    install_write_unattend
+    local unattend="$mount/Windows/Panther/unattend.xml"
+    grep -Fq 'HideOnlineAccountScreens' "$unattend"
+    if grep -Fq '<UserAccounts>' "$unattend"; then
+        return 1
+    fi
+    if grep -Fq '<settings pass="specialize">' "$unattend"; then
+        return 1
+    fi
+
+    # Users missing from the SAM are staged through RunOnce + SetupComplete.
+    reged_calls=()
+    chntpw_calls=()
+    VED_TEST_SAM_USER='missing'
+    VED_INSTALL_USER='newuser'
+    VED_INSTALL_PASSWORD='safe_pass-1'
+    install_validate_account_password 'safe_pass-1'
+    if install_validate_account_password 'bad)pass'; then
+        return 1
+    fi
+    if install_sam_user_exists 'newuser' "$mount/Windows/System32/config/SAM"; then
+        return 1
+    fi
+
+    install_configure_existing_account
+
+    [[ "${#chntpw_calls[@]}" -eq 0 ]]
+    [[ "${#reged_calls[@]}" -eq 2 ]]
+    local script="$mount/Windows/Setup/Scripts/ved-configure.cmd"
+    local setup_complete="$mount/Windows/Setup/Scripts/SetupComplete.cmd"
+    grep -Fq 'set "USUARIO=newuser"' "$script"
+    grep -Fq 'set "PASS=safe_pass-1"' "$script"
+    grep -Fq 'net user "%USUARIO%" /add' "$script"
+    grep -Fq 'net user "%USUARIO%" "%PASS%" /add' "$script"
+    grep -Fq 'net user "%USUARIO%" /active:yes' "$script"
+    grep -Fq 'net localgroup "%GRUPO_ADMIN%" "%USUARIO%" /add' "$script"
+    grep -Fq 'BypassNRO' "$script"
+    grep -Fq 'SkipMachineOOBE' "$script"
+    grep -Fq 'AutoAdminLogon' "$script"
+    grep -Fq 'setup.exe' "$script"
+    grep -Fq 'SetupType' "$script"
+    grep -Fq 'SystemSetupInProgress' "$script"
+    if grep -Fq 'shutdown' "$script"; then
+        return 1
+    fi
+    grep -Fq 'ved-configure.cmd' "$setup_complete"
+    grep -Fq 'VEDConfigure' "$run_dir/install-oobe-software.reg"
 )
 
 run_uefi_backend_helpers() (
@@ -2059,6 +2262,10 @@ run_ved powershell_auto_ro_conflict 1 '--auto needs write access' --backend powe
 run_ved powershell_windows_write 0 'ved 2.1.0' --backend powershell --windows-write --version
 run_ved install_backend_alias 0 'ved 2.1.0' --backend install-windows --version
 run_ved install_backend_alias_wintogo 0 'ved 2.1.0' --backend wintogo --version
+run_ved install_config_backend_alias 0 'ved 2.1.0' --backend install-config --version
+run_ved install_config_backend_alias_windows 0 'ved 2.1.0' --backend windows-config --version
+run_ved install_config_options_accepted 0 'ved 2.1.0' --backend install-config \
+    --target-partition /dev/sdb3 --install-user bit --version
 run_ved install_options_accepted 0 'ved 2.1.0' --backend install --iso https://example.com/windows.iso \
     --target-partition /dev/sdb3 --edition 1 --install-user tester \
     --install-password-file /tmp/password --format-target --no-bcd --version
@@ -2092,7 +2299,9 @@ run_case 'windows update bash helper' run_windows_update_bash_helper
 run_case 'windows update VM helpers' run_windows_update_vm_helpers
 run_case 'shell auto menu' run_shell_auto_menu
 run_case 'shell auto VM menu' run_shell_auto_vm_menu
+run_case 'shell manual update menu' run_shell_manual_menu
 run_case 'install backend helpers' run_install_helpers
+run_case 'install-config offline account' run_install_config
 run_case 'UEFI boot entry helpers' run_uefi_backend_helpers
 run_case 'install mount checks' run_install_mount_checks
 run_case 'EFI mount reuse' run_efi_mount_reuse
@@ -2101,6 +2310,7 @@ run_case 'install disk parent normalization' run_install_disk_parent
 run_case 'docker backend helpers' run_docker_helpers
 run_case 'docker backend flow' run_docker_backend_flow
 run_case 'wayland socket export' run_wayland_socket_export
+run_case 'platform package names' run_platform_packages
 run_case 'powershell install hint' run_powershell_hint
 run_case 'backend locale messages' run_locale_messages
 run_case 'locale key parity' run_locale_key_parity

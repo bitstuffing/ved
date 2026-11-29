@@ -134,9 +134,11 @@ dependencies are:
 | OCI metadata (docker backend) | `sed`, `awk` (no interpreter needed) |
 | Windows shell (powershell backend) | `pwsh` (PowerShell 7) — **not auto-installed**, see below; not needed for `--auto` |
 | Windows installation (install backend) | `wimlib-imagex` / `wimapply` (`wimtools`, `wimlib-utils`, `wimlib`), `ntfs-3g`, `mkfs.ntfs`, `mkfs.vfat`, `efibootmgr` (to register the UEFI boot entry), `curl` or `wget` for downloads, `sgdisk` (optional, for `--prepare-disk`); BCD-SYS is downloaded automatically (or pass `--bcd-sys`) |
+| Existing Windows configuration (install-config backend) | `ntfs-3g`, `chntpw` (`chntpw`, `reged`, `sampasswd`) to edit the offline SAM and hives |
 | Automatic Windows Update (`--auto`) | `curl` or `wget`, `efibootmgr`, `systemctl`, `iconv`; a missing Windows Boot Manager entry is created from the selected disk's EFI partition |
 | Automatic Windows Update in a VM (`--auto-vm`) | `curl` or `wget`, `qemu-img`/`qemu-nbd`, QEMU/KVM, OVMF, `mkfs.vfat` and `iconv`; **no** `efibootmgr` and no host reboot |
 | NTFS access (powershell backend) | `ntfs-3g` (its `ntfs-3g.probe` gives the safest hibernation check) or kernel `ntfs3` support |
+| Offline Windows users (manual console) | `chntpw` — lists and edits SAM users without booting Windows |
 | cmd shell (optional) | `wine` |
 | Nested X11 (optional) | `Xephyr` (only for guests that still support X11 sessions) |
 
@@ -204,6 +206,7 @@ The tool will:
 | **Docker/OCI image** | `-b docker` (aliases: `oci`, `docker-image`) | Downloads an OCI image with `skopeo`, extracts it to a directory and runs it with `chroot`. No Docker daemon, container runtime, namespaces or cgroups. |
 | **Windows shell** | `-b powershell` (aliases: `pwsh`, `windows`) | Mounts a Windows partition and opens native PowerShell 7 (`--shell pwsh`), Wine cmd (`--shell cmd`) or the update preparation terminal (`--shell update`). `--auto` checks, downloads and installs updates across a reboot into Windows. `--auto-vm` temporarily uses QEMU/KVM instead, leaving Linux running. |
 | **Windows installation** | `-b install` (aliases: `install-windows`, `windows-install`, `wininstall`, `wintogo`) | Applies a Windows ISO/WIM to a partition of a selected disk with `wimlib` and creates UEFI boot files with BCD-SYS. Runs entirely in the terminal; **no QEMU/KVM is started**. |
+| **Existing Windows configuration** | `-b install-config` (aliases: `configure-install`, `config-install`, `windows-config`) | On an already installed Windows that has booted at least once, enables/promotes an existing SAM user and writes the OOBE-skip registry keys offline. |
 | **UEFI boot entries** | `-b uefi` (aliases: `efi`, `efibootmgr`, `boot-manager`) | Lists UEFI boot entries and deletes stale ones with `efibootmgr`, including all detected Windows Boot Manager entries. |
 
 For a Windows guest started directly with `-b qemu`, VED checks only the
@@ -330,6 +333,7 @@ available, and neither starts QEMU:
 | `pwsh` (default) | `pwsh -NoLogo -NoProfile -NoExit -File <ved-profile.ps1>` | Microsoft's **native Linux PowerShell 7** | A real PowerShell prompt. `ved` injects a small startup script that creates a `C:` PSDrive pointing at the mount and moves you there, so the prompt reads `PS C:\>`. |
 | `cmd` | `wine cmd.exe` | **Wine's** `cmd.exe` reimplementation | A familiar `cmd` prompt. The Windows partition is exposed as `W:` (Wine keeps its own `C:` intact). Requires `wine`. |
 | `update` | `pwsh -NoLogo -NoProfile -NoExit -File <ved-update-shell.ps1>` | **Native PowerShell 7** with helper commands | A terminal with network access that downloads MSU/CAB packages and writes a DISM script. It does **not** apply updates by itself — see [Windows Update preparation terminal](#windows-update-preparation-terminal). For a closed loop, use `--auto` instead. |
+| `update` + `--update-manual` | `pwsh ... -File <ved-update-shell.ps1>` with Wine enabled | **Manual update/repair console** | Same update helpers, plus Windows `System32` tools invoked through Wine (`quser`, `qwinsta`, `net`, `tasklist`, `reg`, `systeminfo`, `dism`, `sfc`, `bcdedit`, `Invoke-VedWindowsTool`). Commands that collide with Linux (`net`, `whoami`, ...) are overridden to the Windows binary. Offline SAM users are listed/edited with `chntpw` (`Get-VedWindowsUsers`, `Invoke-VedChntpw`). Mounts the partition read-write by default. Run `Show-VedRepairHelp` inside the console. |
 
 ```bash
 # PowerShell 7 on the detected Windows partition of a disk
@@ -352,6 +356,9 @@ available, and neither starts QEMU:
 
 # Windows Update preparation terminal (network + staging + DISM script)
 ./ved -b powershell -p /dev/nvme0n1p3 --shell update --windows-write
+
+# Manual update/repair console (Windows tools via Wine, read-write)
+./ved -b powershell -p /dev/nvme0n1p3 --update-manual
 
 # Fully closed: check, download, install, reboot; -y skips the final prompt
 ./ved -b powershell -p /dev/nvme0n1p3 --auto -y
@@ -665,6 +672,8 @@ AppImage, downloaded on demand).
 ```bash
 ./ved
 # Choose "Install Windows on a disk partition (wimlib, no VM)" (option 6)
+# Later, after Windows has booted once: option 8, "Configure an existing
+# Windows install (offline admin / OOBE)"
 ```
 
 The menu asks, in order:
@@ -703,9 +712,8 @@ sudo ./ved -b install -d /dev/sdb --wim ~/images/install.wim \
 # Print the exact commands without touching the disk
 ./ved -b install -d /dev/sdb -p /dev/sdb3 --iso ~/windows.iso --dry-run
 
-# Create the first administrator and store the password in a file
-sudo ./ved -b install -d /dev/sdb -p /dev/sdb3 --iso ~/windows.iso \
-  --install-user veduser --install-password-file ~/windows-password -y
+# Boot the installed Windows once, shut it down, then apply the offline config
+sudo ./ved -b install-config -p /dev/sdb3 --install-user bit -y
 ```
 
 Downloaded ISOs and the BCD-SYS AppImage are cached in
@@ -728,8 +736,9 @@ changed URL is reported. Interrupted downloads are resumed from the `.part` file
    mounted and the image is applied with `--no-acls --no-attributes`, which loses
    some Windows-specific metadata. Override the automatic choice with
    `--apply-mode volume|directory`.
-5. `unattend.xml` is written to `Windows/Panther` to skip OOBE screens and,
-   optionally, create a local administrator (`--install-user`).
+5. A minimal `unattend.xml` is written to `Windows/Panther` to hide OOBE screens.
+   User accounts and Setup-state registry keys are deliberately **not** applied
+   at this stage: doing so before the first boot can make Windows enter recovery.
 6. The EFI partition is mounted and BCD-SYS rebuilds
    `EFI/Microsoft/Boot/BCD` from its clean template and copies the Windows Boot
    Manager loader. Rebuilding (rather than merging) is what removes old
@@ -747,9 +756,27 @@ changed URL is reported. Interrupted downloads are resumed from the `.part` file
   with `efibootmgr` and puts it first in `BootOrder`.
 - Pass `--bcd-sys /path/to/bcd-sys` to use a local copy instead of downloading the
   AppImage.
-- `--install-user NAME` writes a local administrator into `unattend.xml`. Its
-  password is read from `--install-password-file`, prompted for interactively,
-  or left empty (Windows asks at first boot).
+- The offline administrator and OOBE registry changes are a **separate backend**
+  so they are only applied to an installation that has already booted once:
+  ```bash
+  sudo ./ved -b install-config -p /dev/nvme0n1p4 --install-user bit
+  ```
+  If the user already exists in the offline SAM, it is unlocked/enabled and
+  promoted to the administrators group with `chntpw`. The OOBE skip keys
+  (`BypassNRO`, `SkipMachineOOBE`, `AutoAdminLogon=0`, `setup.exe=3`,
+  `SetupType=0`, `SystemSetupInProgress=0`) are then written into the offline
+  `SOFTWARE`/`SYSTEM` hives with `reged`. Shut Windows down cleanly before
+  running it; a read-only or hibernated volume is refused.
+- If the username does not exist in the SAM, `install-config` stages
+  `Windows/Setup/Scripts/ved-configure.cmd` instead of failing. The script is
+  launched through `RunOnce` (and `SetupComplete.cmd` if Setup has not finished),
+  creates the local account, adds it to the administrators group, and applies the
+  same six registry values. No forced `shutdown` is executed; reboot or sign out
+  manually to finish.
+- With `-y`, pass `--install-user NAME` to `install-config`; the username prompt
+  is skipped. `--install-password-file FILE` (or an interactive hidden prompt)
+  supplies the password embedded in that first-boot script; leave it empty to
+  create the account without a password.
 - After the image is applied, the interactive menu asks what to do next:
   reboot the machine, boot the freshly installed disk with **QEMU/KVM** to finish
   Windows setup, or do nothing. With `-y` the prompt is skipped and you return to
@@ -1025,7 +1052,7 @@ keypresses, and you never need another terminal to manage the container.
 
 ```
 Common options:
-  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install or uefi (default: qemu)
+  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install, install-config or uefi (default: qemu)
   -L, --lang CODE       Language code: en, es (default: from the environment)
   -d, --disk DEVICE     Physical disk, for example /dev/nvme0n1
   -i, --image REF       Disk image file (QEMU) or OCI image reference (Docker)
@@ -1059,6 +1086,8 @@ Common options:
   -c, --command CMD     Command to run in chroot, nspawn, Docker or powershell
       --shell NAME      powershell backend: pwsh, cmd or update (default: pwsh)
       --windows-write   Mount the Windows partition read-write (default: read-only)
+      --update-manual   Interactive update/repair console with Windows tools
+                        (implies --windows-write unless --windows-ro is set)
       --windows-ro      Force read-only (useful to override a config file)
       --windows-drive L Drive letter for the partition in pwsh (default: C)
       --auto            Fully automatic Windows Update; reboots into Windows
@@ -1083,13 +1112,13 @@ Common options:
       --iso PATH|URL    Windows ISO path or direct download URL (install backend)
       --wim PATH        install.wim / install.esd path (install backend)
       --target-partition DEV
-                        Target Windows partition (install backend)
+                        Windows partition (install / install-config backend)
       --edition INDEX|NAME
                         Windows edition to apply (install backend)
       --install-user NAME
-                        Create this local administrator at first boot
+                        Windows user to enable/promote, or create on first boot (install-config backend)
       --install-password-file FILE
-                        Read its password from FILE (install backend)
+                        Password for that first-boot account (install-config backend)
       --format-target   Format the target partition (NTFS) and the ESP (FAT32)
       --prepare-disk    Create GPT EFI+MSR+Windows partitions (erases the disk)
       --no-bcd          Do not create Windows boot files / BCD

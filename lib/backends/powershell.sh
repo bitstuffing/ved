@@ -305,6 +305,197 @@ function Write-VedApplyScript {
 }
 PS1
 
+    if [[ "${VED_UPDATE_MANUAL:-0}" -eq 1 ]]; then
+        cat >>"$helper" <<'PS1'
+
+# Manual repair tools. Commands that also exist on Linux (net, whoami, ...)
+# are overridden here so they resolve to the Windows binary through Wine.
+# Wine is a compatibility layer, not Windows: local SAM management and some
+# servicing tools may still need a booted Windows/WinRE.
+function Show-VedRepairHelp {
+    Write-Host @'
+CONSOLA MANUAL DE ACTUALIZACIÓN / REPARACIÓN
+===========================================
+
+PowerShell 7 se ejecuta en Linux. La partición Windows está montada; los .exe de
+System32 se invocan con Wine (unidad W: del prefijo) y los comandos que colisionan
+con Linux (net, whoami, ...) se redefinen aquí para apuntar a Windows.
+
+Actualización / preparación:
+  Show-VedUpdateHelp                              Ayuda de actualización
+  Get-VedWindowsBuild                             Versión offline de Windows
+  Get-VedCatalogUrl -KbNumber KB1234567           URL del catálogo
+  Save-VedUpdatePackage -Url <https-url>          Descargar un paquete
+  Get-VedStagedUpdates                            Paquetes descargados
+  Write-VedApplyScript                            Generar script DISM offline
+
+Usuarios (sin arrancar Windows):
+  Get-VedWindowsUsers                             Listar usuarios del SAM (chntpw)
+  Invoke-VedChntpw -u bit "$env:VED_WINDOWS_MOUNT/Windows/System32/config/SAM"
+                                                  Editar usuario: desbloquear,
+                                                  cambiar clave o promover a admin
+  quser / qwinsta / query                         Sesiones (a través de Wine)
+
+Comandos Windows vía Wine:
+  net, tasklist, taskkill, reg, sc, schtasks, systeminfo, whoami_win
+  dism, sfc, chkdsk, bcdedit, bootrec, bcdboot, reagentc, diskpart
+  fsutil, icacls, takeown, attrib, cipher, driverquery, gpresult, gpupdate
+  Invoke-VedWindowsTool -Name <exe> -ToolArgs <array>   Cualquier exe de System32
+
+Ejemplos:
+  quser
+  net user
+  net user bit /active:yes
+  Get-VedWindowsUsers
+  Invoke-VedChntpw -u bit "$env:VED_WINDOWS_MOUNT/Windows/System32/config/SAM"
+  Invoke-VedWindowsTool -Name netstat -ToolArgs -an
+
+LIMITACIÓN: Wine no gestiona la SAM local como Windows. `net user /active:` o
+`net localgroup /add` pueden fallar aunque ya no den error de parámetros. Para
+cambios fiables usa Invoke-VedChntpw, o arranca Windows (opción 5, QEMU/KVM)/
+WinRE y ejecuta allí `net user`. DISM/SFC/bcdedit también pueden necesitar Windows
+arrancado. Para aplicar paquetes offline usa Write-VedApplyScript y ejecútalo
+desde Windows.
+'@
+}
+
+function Get-VedWineExe {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $wineExe = "W:\Windows\System32\$Name.exe"
+    if (Test-Path -LiteralPath $wineExe) { return $wineExe }
+    $root = $env:VED_WINDOWS_MOUNT
+    if ($root) {
+        $localExe = Join-Path $root "Windows/System32/$Name.exe"
+        if (Test-Path -LiteralPath $localExe) { return $localExe }
+    }
+    return $null
+}
+
+function Invoke-VedWindowsToolRaw {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [string[]]$ToolArgs = @(),
+        [switch]$Quiet
+    )
+    if (-not (Get-Command wine -ErrorAction SilentlyContinue)) {
+        Write-Warning 'Wine no está instalado; no se pueden ejecutar herramientas de Windows.'
+        if ($Quiet) { return [pscustomobject]@{ Code = 1; Output = @() } }
+        return 1
+    }
+    $prefix = Join-Path $env:HOME '.local/share/ved/wine'
+    if (Test-Path -LiteralPath $prefix) {
+        $env:WINEPREFIX = $prefix
+        $env:WINEDEBUG = '-all'
+        $env:WINEDLLOVERRIDES = 'mscoree,mshtml='
+    }
+    $exe = Get-VedWineExe -Name $Name
+    if (-not $exe) {
+        Write-Error "No se encontró $Name.exe en Windows/System32."
+        if ($Quiet) { return [pscustomobject]@{ Code = 1; Output = @() } }
+        return 1
+    }
+    $output = if ($ToolArgs) { & wine $exe @ToolArgs 2>&1 } else { & wine $exe 2>&1 }
+    $code = $LASTEXITCODE
+    $noise = 'ErrorPrintf|LoadString failed|GetResourceStringFromUtilDll|Tipo del recurso no encontrado'
+    $clean = @($output | Where-Object { $_ -notmatch $noise })
+    # -ToolArgs must receive the array as ONE argument. Using @ToolArgs here
+    # would splat it into positional parameters ("bit", "/add", ...).
+    if ($Quiet) {
+        return [pscustomobject]@{ Code = $code; Output = $clean }
+    }
+    $clean | ForEach-Object { Write-Output $_ }
+    return $code
+}
+
+function Invoke-VedWindowsTool {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(ValueFromRemainingArguments = $true)][string[]]$ToolArgs
+    )
+    $result = Invoke-VedWindowsToolRaw -Name $Name -ToolArgs $ToolArgs -Quiet
+    $result.Output | ForEach-Object { Write-Output $_ }
+    [void]$result.Code
+}
+
+function Get-VedWindowsUsers {
+    $sam = Join-Path $env:VED_WINDOWS_MOUNT 'Windows/System32/config/SAM'
+    if (-not (Test-Path -LiteralPath $sam)) {
+        Write-Error "No se encontró el SAM offline en: $sam"
+        return
+    }
+    if (-not (Get-Command chntpw -ErrorAction SilentlyContinue)) {
+        Write-Warning 'chntpw no está instalado. Instálalo para listar/modificar usuarios offline.'
+        return
+    }
+    & chntpw -l $sam
+}
+
+function Invoke-VedChntpw {
+    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$ToolArgs)
+    if (-not (Get-Command chntpw -ErrorAction SilentlyContinue)) {
+        Write-Warning 'chntpw no está instalado. Instálalo para modificar la SAM offline.'
+        return
+    }
+    & chntpw @ToolArgs
+}
+
+function quser {
+    $result = Invoke-VedWindowsToolRaw -Name quser -ToolArgs $args -Quiet
+    if ($result.Code -eq 0 -and $result.Output.Count -gt 0) {
+        $result.Output | ForEach-Object { Write-Output $_ }
+        return
+    }
+    $result = Invoke-VedWindowsToolRaw -Name qwinsta -ToolArgs $args -Quiet
+    if ($result.Code -eq 0 -and $result.Output.Count -gt 0) {
+        $result.Output | ForEach-Object { Write-Output $_ }
+        return
+    }
+    if ($result.Output.Count -gt 0) {
+        $result.Output | ForEach-Object { Write-Output $_ }
+    }
+    Write-Warning 'quser/qwinsta no funcionan bajo Wine en este equipo; usando la SAM offline.'
+    Get-VedWindowsUsers
+}
+function qwinsta {
+    $result = Invoke-VedWindowsToolRaw -Name qwinsta -ToolArgs $args -Quiet
+    $result.Output | ForEach-Object { Write-Output $_ }
+}
+function query    { Invoke-VedWindowsTool -Name quser -ToolArgs $args }
+function net {
+    $result = Invoke-VedWindowsToolRaw -Name net -ToolArgs $args -Quiet
+    $result.Output | ForEach-Object { Write-Output $_ }
+    $text = ($result.Output -join "`n")
+    if ($text -match 'net rap|Invalid command|Usage:') {
+        Write-Warning 'El net.exe de Wine no gestiona la SAM local como Windows.'
+        Write-Warning 'Para net user /active: o net localgroup /add, arranca Windows con la opción 5 o usa Invoke-VedChntpw.'
+    }
+}
+function tasklist  { Invoke-VedWindowsTool -Name tasklist -ToolArgs $args }
+function taskkill  { Invoke-VedWindowsTool -Name taskkill -ToolArgs $args }
+function reg       { Invoke-VedWindowsTool -Name reg -ToolArgs $args }
+function sc        { Invoke-VedWindowsTool -Name sc -ToolArgs $args }
+function schtasks  { Invoke-VedWindowsTool -Name schtasks -ToolArgs $args }
+function systeminfo { Invoke-VedWindowsTool -Name systeminfo -ToolArgs $args }
+function dism      { Invoke-VedWindowsTool -Name dism -ToolArgs $args }
+function sfc       { Invoke-VedWindowsTool -Name sfc -ToolArgs $args }
+function chkdsk    { Invoke-VedWindowsTool -Name chkdsk -ToolArgs $args }
+function bcdedit   { Invoke-VedWindowsTool -Name bcdedit -ToolArgs $args }
+function bootrec   { Invoke-VedWindowsTool -Name bootrec -ToolArgs $args }
+function bcdboot   { Invoke-VedWindowsTool -Name bcdboot -ToolArgs $args }
+function reagentc  { Invoke-VedWindowsTool -Name reagentc -ToolArgs $args }
+function diskpart  { Invoke-VedWindowsTool -Name diskpart -ToolArgs $args }
+function fsutil    { Invoke-VedWindowsTool -Name fsutil -ToolArgs $args }
+function icacls    { Invoke-VedWindowsTool -Name icacls -ToolArgs $args }
+function takeown   { Invoke-VedWindowsTool -Name takeown -ToolArgs $args }
+function attrib    { Invoke-VedWindowsTool -Name attrib -ToolArgs $args }
+function cipher    { Invoke-VedWindowsTool -Name cipher -ToolArgs $args }
+function driverquery { Invoke-VedWindowsTool -Name driverquery -ToolArgs $args }
+function gpresult  { Invoke-VedWindowsTool -Name gpresult -ToolArgs $args }
+function gpupdate  { Invoke-VedWindowsTool -Name gpupdate -ToolArgs $args }
+function whoami_win { Invoke-VedWindowsTool -Name whoami -ToolArgs $args }
+PS1
+    fi
+
     powershell_register_script "$helper"
     printf '%s' "$helper"
 }
@@ -355,6 +546,7 @@ powershell_run_pwsh() {
 
 powershell_run_update() {
     local profile="$1" helper="$2" command="$3" script="" binary script_dir proxy_var
+    local prefix uid gid
     local -a pwsh_args=(-NoLogo -NoProfile)
     local -a runner=()
 
@@ -385,12 +577,33 @@ powershell_run_update() {
         [[ -z "${!proxy_var:-}" ]] || runner+=("$proxy_var=${!proxy_var}")
     done
 
+    # The manual console runs Windows binaries through Wine. Prepare the same
+    # prefix used by the cmd shell and expose the Windows partition as W:.
+    if [[ "${VED_UPDATE_MANUAL:-0}" -eq 1 && -n "${VED_GUI_USER:-}" ]]; then
+        uid="${VED_GUI_UID:-0}"
+        gid="${VED_GUI_GID:-$uid}"
+        prefix="$PWSH_RUNNER_HOME/.local/share/ved/wine"
+        runner+=(
+            "WINEPREFIX=$prefix"
+            "WINEDEBUG=-all"
+            "WINEDLLOVERRIDES=mscoree,mshtml="
+        )
+        install -d -m 700 -o "$uid" -g "${gid:-$uid}" "$prefix/dosdevices" ||
+            die "$(t wine_prefix_failed)"
+        timeout 90 "${runner[@]}" wineboot -u >/dev/null 2>&1 ||
+            warn "$(t wine_prefix_failed)"
+        ln -sfn "$VED_WINDOWS_MOUNT" "$prefix/dosdevices/w:" ||
+            warn "$(t wine_prefix_failed)"
+    fi
+
     script="$script_dir/ved-update-shell.ps1"
     {
         printf ". '%s'\n" "$profile"
         printf ". '%s'\n" "$helper"
         if [[ -n "$command" ]]; then
             printf '%s\n' "$command"
+        elif [[ "${VED_UPDATE_MANUAL:-0}" -eq 1 ]]; then
+            printf 'Show-VedRepairHelp\n'
         else
             printf 'Show-VedUpdateHelp\n'
         fi
@@ -413,6 +626,8 @@ powershell_run_update() {
     info "$(t powershell_profile "$VED_WINDOWS_DRIVE")"
     if [[ -n "$command" ]]; then
         info "$(t powershell_update_command "$command")"
+    elif [[ "${VED_UPDATE_MANUAL:-0}" -eq 1 ]]; then
+        info "$(t powershell_manual_shell)"
     else
         info "$(t powershell_update_shell)"
     fi

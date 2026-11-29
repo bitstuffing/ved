@@ -40,10 +40,11 @@ Backends:
   docker                Descarga una imagen OCI y ejecuta su rootfs con chroot
   powershell            Monta una partición Windows y abre pwsh o cmd (sin VM)
   install               Aplica una imagen de Windows a una partición con wimlib (sin VM)
+  install-config        Habilita un administrador offline y omite OOBE en una instalación existente
   uefi                  Examina y elimina entradas de arranque UEFI con efibootmgr
 
 Opciones comunes:
-  -b, --backend NOMBRE  qemu, chroot, nspawn, docker, powershell, install o uefi (por defecto: qemu)
+  -b, --backend NOMBRE  qemu, chroot, nspawn, docker, powershell, install, install-config o uefi (por defecto: qemu)
   -L, --lang CÓDIGO     Código de idioma: en, es (por defecto: el del entorno)
   -d, --disk DISPOSITIVO
                         Disco físico, por ejemplo /dev/nvme0n1
@@ -82,13 +83,13 @@ Opciones comunes:
       --iso RUTA|URL    Ruta del ISO de Windows o URL de descarga (backend install)
       --wim RUTA        Ruta de install.wim / install.esd (backend install)
       --target-partition DISP
-                        Partición de Windows de destino (backend install)
+                        Partición de Windows (backend install / install-config)
       --edition ÍNDICE|NOMBRE
                         Edición de Windows a aplicar (backend install)
       --install-user NOMBRE
-                        Crea este administrador local en el primer arranque
+                        Usuario de Windows a habilitar/promover o crear en el primer arranque (backend install-config)
       --install-password-file ARCHIVO
-                        Lee su contraseña de ARCHIVO (backend install)
+                        Contraseña de esa cuenta del primer arranque (backend install-config)
       --format-target   Borra y formatea la partición NTFS de destino antes de aplicar
       --prepare-disk    Crea particiones GPT EFI+MSR+Windows (borra el disco)
       --no-bcd          No crea archivos de arranque de Windows / BCD
@@ -109,6 +110,8 @@ Opciones comunes:
       --kb KB[,KB]      Limitar la búsqueda automática a KB concretos
                         (implica --auto)
       --update-status   Mostrar el resultado de la última actualización automática
+      --update-manual   Abrir una consola manual de actualización/reparación con
+                        herramientas de Windows (implica --windows-write salvo --windows-ro)
       --graphical       Comparte pantalla y audio del host con chroot/nspawn
       --boot            Arranca el invitado con systemd-nspawn en vez de una orden
       --session MODE    chroot/nspawn: shell, app, desktop o system (por defecto: preguntar)
@@ -387,6 +390,7 @@ Otras opciones:
     [shell_update]="Preparación de Windows Update (pwsh con red, empaqueta para aplicar sin conexión)"
     [shell_update_auto]="Actualización automática de Windows (comprobar, descargar, instalar y reiniciar; totalmente automática)"
     [shell_update_auto_vm]="Actualización automática de Windows en QEMU/KVM (Linux no se reinicia)"
+    [shell_update_manual]="Consola de actualización (manual, herramientas de reparación)"
     [select_shell_prompt]="Opción [1]: "
     [shell_invalid]="Intérprete de Windows no válido: %s"
     [shell_user_invalid]="No se pudo determinar el directorio personal del usuario: %s"
@@ -407,7 +411,7 @@ Otras opciones:
     [windows_temp_failed]="No se pudo preparar el directorio temporal del intérprete de Windows: %s"
     [windows_bitlocker]="La partición %s está cifrada con BitLocker. Descífrela primero (por ejemplo con dislocker) y pase el dispositivo descifrado con --partition."
     [windows_ntfs_missing]="No hay soporte para ntfs-3g ni para ntfs3 del núcleo. Instale ntfs-3g."
-    [windows_hibernated]="La partición Windows está hibernada o no se puede montar para escritura de forma segura (Inicio rápido). Apague Windows limpiamente y desactive el Inicio rápido, o deje la partición en solo lectura."
+    [windows_hibernated]="La partición Windows está hibernada o no se puede montar para escritura de forma segura (Inicio rápido). Arranca Windows una vez, apágalo limpiamente y desactiva el Inicio rápido, o deja la partición en solo lectura."
     [windows_writable_warning]="ADVERTENCIA: los cambios se escribirán directamente en la partición Windows."
     [windows_write_existing_mount]="La partición ya está montada; no se pueden cambiar las opciones de lectura/escritura. Se usará el montaje existente."
     [windows_using_existing_mount]="Usando el punto de montaje existente: %s"
@@ -421,6 +425,9 @@ Otras opciones:
     [powershell_shell]="Abriendo un intérprete interactivo de PowerShell."
     [powershell_command]="Ejecutando comando de PowerShell: %s"
     [powershell_update_shell]="Abriendo el terminal de preparación de Windows Update. Las actualizaciones no se pueden aplicar desde Linux; ejecute el script generado tras arrancar Windows."
+    [powershell_manual_shell]="Abriendo la consola manual de actualización/reparación. Ejecute Show-VedRepairHelp para ver los comandos de Windows disponibles."
+    [powershell_chntpw_missing]="chntpw no está instalado. Instálalo para listar o modificar usuarios de Windows sin arrancar."
+    [windows_update_manual_conflict]="--update-manual no se puede usar con --auto, --auto-vm ni --update-status."
     [powershell_update_command]="Ejecutando comando de preparación de Windows Update: %s"
     [powershell_update_stage_ro]="La partición Windows es de solo lectura; los paquetes se prepararán en un directorio temporal. Use --windows-write para guardarlos en la partición Windows."
     [powershell_update_stage_failed]="No se pudo crear el directorio de preparación en la partición Windows: %s"
@@ -479,6 +486,7 @@ Otras opciones:
     [cmd_command]="Ejecutando comando cmd: %s"
 
     [backend_install]="Instalar Windows en una partición (wimlib, sin VM)"
+    [backend_install_config]="Configurar una instalación de Windows existente (admin offline / OOBE)"
     [backend_uefi]="Examinar y eliminar entradas de arranque UEFI (efibootmgr)"
     [install_select_disk]="¿En qué disco quieres instalar Windows?"
     [install_disk_warning]="AVISO: la partición elegida será sobrescrita. Haz una copia de seguridad antes."
@@ -522,6 +530,7 @@ Otras opciones:
     [install_edition_label]="Edición: %s"
     [install_source_label]="Imagen de Windows: %s"
     [install_target_label]="Partición de destino: %s"
+    [install_user_label]="Administrador: %s"
     [install_bcd_label]="Archivos de arranque (BCD): %s"
     [install_system_disk_refused]="No se puede reparticionar el disco del sistema en ejecución: %s"
     [install_target_mounted]="La partición de Windows %s está montada en %s; desmóntala primero."
@@ -561,7 +570,32 @@ Otras opciones:
     [install_drying_download]="Simulación: se descargaría %s"
     [install_cache_failed]="No se pudo crear el directorio de descargas: %s"
     [install_unattend_failed]="No se pudo escribir el archivo unattend.xml en: %s"
-    [install_password_prompt]="Contraseña para el primer administrador de Windows (vacío para preguntar en el primer arranque): "
+    [install_password_prompt]="Contraseña de la primera cuenta de Windows (vacío para sin contraseña): "
+    [install_firstboot_failed]="No se pudo escribir el script de configuración del primer arranque: %s"
+    [install_account_password_invalid]="Contraseña no válida para el script del primer arranque (quita comillas, porcentaje, exclamación, |, &, <, >, ^, barra invertida y paréntesis)"
+    [install_target_reused]="Reutilizando el montaje existente de %s en %s."
+    [install_target_readonly]="El destino está montado en solo lectura en %s; vuelve a montarlo en lectura/escritura."
+    [install_account_user]="Nombre del usuario administrador [%s]: "
+    [install_account_invalid]="Nombre de usuario de Windows no válido: %s (usa letras, números, punto, guion o guion bajo; máximo 20 caracteres)"
+    [install_account_sam_command]="Habilitando y promoviendo a %s en la SAM offline..."
+    [install_account_sam_failed]="No se pudo actualizar la SAM offline para el usuario %s."
+    [install_account_activated]="El usuario %s está habilitado y es administrador en la SAM offline."
+    [install_sam_tools_missing]="Se necesitan chntpw y sampasswd (paquete chntpw) para editar la SAM offline."
+    [install_reged_missing]="Se necesita reged (del paquete chntpw) para editar el registro de Windows sin arrancar."
+    [install_hive_missing]="No se encontraron los hive del registro en: %s"
+    [install_config_select_partition]="¿Qué instalación de Windows existente se debe configurar?"
+    [install_config_select_partition_prompt]="Selecciona la partición de Windows [1]: "
+    [install_config_account_prompt]="¿Habilitar un administrador y omitir OOBE en este Windows instalado? [S/n]: "
+    [install_config_user_required]="Indica --install-user NOMBRE o responde la pregunta del usuario."
+    [install_config_user_missing]="El usuario %s no está en la SAM offline. Un script del primer arranque lo creará."
+    [install_config_preparing]="Preparando la cuenta del primer arranque para %s..."
+    [install_config_staged]="Script del primer arranque preparado para %s. Reinicia e inicia sesión una vez para terminar la creación de la cuenta."
+    [install_config_skipped]="Configuración offline de Windows omitida."
+    [install_config_done]="Configuración offline de Windows aplicada."
+    [install_config_reboot_hint]="Apaga Windows correctamente y vuelve a arrancar para entrar al escritorio sin OOBE."
+    [install_config_hint]="Después de que Windows arranque una vez, apágalo y ejecuta: ved -b install-config -p %s --install-user NOMBRE"
+    [install_reg_failed]="No se pudieron escribir las claves del registro offline: %s"
+    [install_reg_command]="Escribiendo las claves para omitir OOBE en el registro de Windows offline..."
     [install_done]="Imagen de Windows aplicada en %s."
     [install_next_hint]="Arranca el equipo de destino en modo UEFI y selecciona este disco para terminar la instalación de Windows."
     [install_stale_entry_hint]="Si una entrada antigua de Windows Boot Manager arranca en recuperación, ejecuta: ved -b uefi --delete-windows-entries"

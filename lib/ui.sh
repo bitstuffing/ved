@@ -63,6 +63,7 @@ select_backend() {
     printf '  5) %s\n' "$(t backend_docker)"
     printf '  6) %s\n' "$(t backend_install)"
     printf '  7) %s\n' "$(t backend_uefi)"
+    printf '  8) %s\n' "$(t backend_install_config)"
     echo
 
     option="$(ask "$(t select_backend_prompt)" "1")"
@@ -74,6 +75,7 @@ select_backend() {
         5) VED_BACKEND="docker" ;;
         6) VED_BACKEND="install" ;;
         7) VED_BACKEND="uefi" ;;
+        8) VED_BACKEND="install_config" ;;
         *) die "$(t invalid_option)" ;;
     esac
     VED_BACKEND_SET=1
@@ -89,6 +91,7 @@ select_shell() {
     printf '  3) %s\n' "$(t shell_update)"
     printf '  4) %s\n' "$(t shell_update_auto)"
     printf '  5) %s\n' "$(t shell_update_auto_vm)"
+    printf '  6) %s\n' "$(t shell_update_manual)"
     echo
 
     option="$(ask "$(t select_shell_prompt)" "1")"
@@ -106,6 +109,12 @@ select_shell() {
             VED_SHELL="update"
             VED_UPDATE_AUTO=1
             VED_UPDATE_VM=1
+            VED_WINDOWS_WRITE=1
+            VED_WINDOWS_WRITE_SET=1
+            ;;
+        6)
+            VED_SHELL="update"
+            VED_UPDATE_MANUAL=1
             VED_WINDOWS_WRITE=1
             VED_WINDOWS_WRITE_SET=1
             ;;
@@ -186,6 +195,44 @@ select_install_partition() {
         VED_INSTALL_PREPARE=1
         return
     fi
+
+    VED_INSTALL_PARTITION="${partitions[$((option - 1))]}"
+    info "$(t selected_partition)"
+    printf '  %s\n' "$VED_INSTALL_PARTITION"
+}
+
+select_install_config_partition() {
+    local -a partitions=()
+    local part info_line option index
+
+    [[ -b "$VED_DISK" ]] || die "$(t disk_missing "$VED_DISK")"
+    mapfile -t partitions < <(windows_partition_candidates "$VED_DISK")
+    ((${#partitions[@]} > 0)) || die "$(t windows_no_partition "$VED_DISK")"
+
+    if ((${#partitions[@]} == 1)); then
+        VED_INSTALL_PARTITION="${partitions[0]}"
+        printf '%s\n' "$VED_INSTALL_PARTITION"
+        return
+    fi
+
+    echo
+    info "$(t install_config_select_partition)"
+    echo
+    for index in "${!partitions[@]}"; do
+        part="${partitions[$index]}"
+        info_line="$(lsblk -dnpo SIZE,FSTYPE,LABEL "$part" 2>/dev/null | tr -s ' ' || true)"
+        printf '  %d) %s - %s\n' "$((index + 1))" "$part" "$info_line"
+    done
+    echo
+
+    while true; do
+        option="$(ask "$(t install_config_select_partition_prompt)" "1")"
+        if [[ "$option" =~ ^[0-9]+$ ]] &&
+            ((option >= 1 && option <= ${#partitions[@]})); then
+            break
+        fi
+        warn "$(t invalid_selection)"
+    done
 
     VED_INSTALL_PARTITION="${partitions[$((option - 1))]}"
     info "$(t selected_partition)"
@@ -488,7 +535,9 @@ show_configuration() {
     info "$(t configuration)"
     msg backend_label "$VED_BACKEND"
     if [[ "$VED_BACKEND" == "powershell" ]]; then
-        if [[ "$VED_SHELL" == "update" && "$VED_UPDATE_AUTO" -eq 1 &&
+        if [[ "$VED_SHELL" == "update" && "$VED_UPDATE_MANUAL" -eq 1 ]]; then
+            msg shell_label "$(t shell_update_manual)"
+        elif [[ "$VED_SHELL" == "update" && "$VED_UPDATE_AUTO" -eq 1 &&
               "$VED_UPDATE_VM" -eq 1 ]]; then
             msg shell_label "$(t shell_update_auto_vm)"
         elif [[ "$VED_SHELL" == "update" && "$VED_UPDATE_AUTO" -eq 1 ]]; then
@@ -526,6 +575,10 @@ show_configuration() {
         else
             msg install_bcd_label "$(t value_enabled)"
         fi
+    fi
+    if [[ "$VED_BACKEND" == "install_config" ]]; then
+        msg install_target_label "${VED_INSTALL_PARTITION:-}"
+        msg install_user_label "${VED_INSTALL_USER:-}"
     fi
     if [[ -n "$VED_IMAGE" ]]; then
         msg image_label "$VED_IMAGE"

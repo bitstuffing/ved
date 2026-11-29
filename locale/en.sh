@@ -40,10 +40,11 @@ Backends:
   docker                Download an OCI image and run its rootfs with chroot
   powershell            Mount a Windows partition and open pwsh or cmd (no VM)
   install               Apply a Windows image to a partition with wimlib (no VM)
+  install-config        Enable an offline administrator and skip OOBE on an existing Windows install
   uefi                  Inspect and delete UEFI boot entries with efibootmgr
 
 Common options:
-  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install or uefi (default: qemu)
+  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install, install-config or uefi (default: qemu)
   -L, --lang CODE       Language code: en, es (default: from the environment)
   -d, --disk DEVICE     Physical disk, for example /dev/nvme0n1
   -i, --image REF       Disk image file (QEMU) or OCI image reference (Docker)
@@ -80,13 +81,13 @@ Common options:
       --iso PATH|URL    Windows ISO path or direct download URL (install backend)
       --wim PATH        install.wim / install.esd path (install backend)
       --target-partition DEV
-                        Target Windows partition (install backend)
+                        Windows partition (install / install-config backend)
       --edition INDEX|NAME
                         Windows edition to apply (install backend)
       --install-user NAME
-                        Create this local administrator at first boot
+                        Windows user to enable/promote, or create on first boot (install-config backend)
       --install-password-file FILE
-                        Read its password from FILE (install backend)
+                        Password for that first-boot account (install-config backend)
       --format-target   Wipe and format the target NTFS partition before applying
       --prepare-disk    Create GPT EFI+MSR+Windows partitions (erases the disk)
       --no-bcd          Do not create Windows boot files / BCD
@@ -106,6 +107,8 @@ Common options:
       --kb KB[,KB]      Restrict the automatic catalog search to specific KB(s)
                         (implies --auto)
       --update-status   Print the result of the last automatic Windows Update
+      --update-manual   Open a manual update/repair console with Windows tools
+                        (implies --windows-write unless --windows-ro is set)
       --graphical       Bind the host display and audio into chroot/nspawn
       --boot            Boot the guest with systemd-nspawn instead of a command
       --session MODE    chroot/nspawn: shell, app, desktop or system (default: ask)
@@ -384,6 +387,7 @@ Other options:
     [shell_update]="Windows Update prep (pwsh with network, stage packages for offline apply)"
     [shell_update_auto]="Automatic Windows Update (check, download, install and reboot; fully closed)"
     [shell_update_auto_vm]="Automatic Windows Update in QEMU/KVM (Linux is never rebooted)"
+    [shell_update_manual]="Manual update console (interactive repair tools)"
     [select_shell_prompt]="Option [1]: "
     [shell_invalid]="Invalid Windows shell: %s"
     [shell_user_invalid]="Could not determine the home directory for user: %s"
@@ -404,7 +408,7 @@ Other options:
     [windows_temp_failed]="Could not prepare the temporary Windows shell directory: %s"
     [windows_bitlocker]="Partition %s is BitLocker-encrypted. Unlock it first (for example with dislocker) and pass the unlocked device with --partition."
     [windows_ntfs_missing]="Neither ntfs-3g nor kernel ntfs3 support is available. Install ntfs-3g."
-    [windows_hibernated]="The Windows partition is hibernated or cannot be mounted read-write safely (Fast Startup). Shut Windows down cleanly and disable Fast Startup, or leave the partition read-only."
+    [windows_hibernated]="The Windows partition is hibernated or cannot be mounted read-write safely (Fast Startup). Boot Windows once, shut it down cleanly and disable Fast Startup, or leave the partition read-only."
     [windows_writable_warning]="WARNING: changes will be written directly to the Windows partition."
     [windows_write_existing_mount]="The partition is already mounted; read-write settings cannot be changed. Using the existing mount."
     [windows_using_existing_mount]="Using the existing mount point: %s"
@@ -418,6 +422,9 @@ Other options:
     [powershell_shell]="Opening an interactive PowerShell prompt."
     [powershell_command]="Running PowerShell command: %s"
     [powershell_update_shell]="Opening the Windows Update preparation terminal. Updates cannot be applied from Linux; run the generated script after booting Windows."
+    [powershell_manual_shell]="Opening the manual update/repair console. Run Show-VedRepairHelp for the available Windows commands."
+    [powershell_chntpw_missing]="chntpw is not installed. Install it to list or edit offline Windows users."
+    [windows_update_manual_conflict]="--update-manual cannot be combined with --auto, --auto-vm or --update-status."
     [powershell_update_command]="Running Windows Update preparation command: %s"
     [powershell_update_stage_ro]="The Windows partition is read-only; packages will be staged in a temporary directory. Use --windows-write to stage them on the Windows partition."
     [powershell_update_stage_failed]="Could not create the staging directory on the Windows partition: %s"
@@ -476,6 +483,7 @@ Other options:
     [cmd_command]="Running cmd command: %s"
 
     [backend_install]="Install Windows on a disk partition (wimlib, no VM)"
+    [backend_install_config]="Configure an existing Windows install (offline admin / OOBE)"
     [backend_uefi]="Inspect and delete UEFI boot entries (efibootmgr)"
     [install_select_disk]="Which disk do you want to install Windows on?"
     [install_disk_warning]="WARNING: the selected partition will be overwritten. Back up your data first."
@@ -519,6 +527,7 @@ Other options:
     [install_edition_label]="Edition: %s"
     [install_source_label]="Windows image: %s"
     [install_target_label]="Target partition: %s"
+    [install_user_label]="Administrator: %s"
     [install_bcd_label]="Boot files (BCD): %s"
     [install_system_disk_refused]="Refusing to repartition the running system disk: %s"
     [install_target_mounted]="The Windows target partition %s is mounted at %s; unmount it first."
@@ -558,7 +567,32 @@ Other options:
     [install_drying_download]="Dry run: would download %s"
     [install_cache_failed]="Could not create the download directory: %s"
     [install_unattend_failed]="Could not write the unattend.xml file in: %s"
-    [install_password_prompt]="Password for the first Windows administrator (leave empty to ask at first boot): "
+    [install_password_prompt]="Password for the first Windows account (leave empty for no password): "
+    [install_firstboot_failed]="Could not write the first-boot configuration script: %s"
+    [install_account_password_invalid]="Invalid password for the first-boot script (remove quotes, percent, exclamation, |, &, <, >, ^, backslash and parentheses)"
+    [install_target_reused]="Reusing the existing mount of %s at %s."
+    [install_target_readonly]="The target is mounted read-only at %s; remount it read-write first."
+    [install_account_user]="Administrator username [%s]: "
+    [install_account_invalid]="Invalid Windows username: %s (use letters, digits, dot, dash or underscore; max 20 characters)"
+    [install_account_sam_command]="Enabling and promoting %s in the offline SAM..."
+    [install_account_sam_failed]="Could not update the offline SAM for user %s."
+    [install_account_activated]="User %s is enabled and an administrator in the offline SAM."
+    [install_sam_tools_missing]="chntpw and sampasswd (chntpw package) are required to edit the offline SAM."
+    [install_reged_missing]="reged (from the chntpw package) is required to edit the offline Windows registry."
+    [install_hive_missing]="Offline registry hives were not found in: %s"
+    [install_config_select_partition]="Which existing Windows installation should be configured?"
+    [install_config_select_partition_prompt]="Select the Windows partition [1]: "
+    [install_config_account_prompt]="Enable an administrator and skip OOBE on this installed Windows? [Y/n]: "
+    [install_config_user_required]="Pass --install-user NAME or answer the username prompt."
+    [install_config_user_missing]="User %s is not in the offline SAM. A first-boot script will create it."
+    [install_config_preparing]="Preparing the first-boot account for %s..."
+    [install_config_staged]="First-boot script staged for %s. Reboot and sign in once to finish account creation."
+    [install_config_skipped]="Offline Windows configuration skipped."
+    [install_config_done]="Offline Windows configuration applied."
+    [install_config_reboot_hint]="Shut down Windows cleanly and boot again to enter the desktop without OOBE."
+    [install_config_hint]="After Windows has booted once, shut it down and run: ved -b install-config -p %s --install-user NAME"
+    [install_reg_failed]="Could not write the offline registry keys: %s"
+    [install_reg_command]="Writing OOBE bypass keys to the offline Windows registry..."
     [install_done]="Windows image applied to %s."
     [install_next_hint]="Boot the target computer in UEFI mode and select this disk to finish Windows setup."
     [install_stale_entry_hint]="If an old Windows Boot Manager entry boots into recovery, run: ved -b uefi --delete-windows-entries"

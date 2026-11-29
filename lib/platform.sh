@@ -98,6 +98,10 @@ package_name() {
         debian:tar) printf '%s' "tar" ;;
         debian:zstd) printf '%s' "zstd" ;;
         debian:iconv) printf '%s' "libc-bin" ;;
+        debian:chntpw) printf '%s' "chntpw" ;;
+        debian:reged) printf '%s' "chntpw" ;;
+        debian:sampasswd) printf '%s' "chntpw" ;;
+        debian:samusrgrp) printf '%s' "chntpw" ;;
 
         fedora:qemu) printf '%s' "qemu-system-x86" ;;
         fedora:qemu_aarch64) printf '%s' "qemu-system-aarch64" ;;
@@ -124,6 +128,10 @@ package_name() {
         fedora:tar) printf '%s' "tar" ;;
         fedora:zstd) printf '%s' "zstd" ;;
         fedora:iconv) printf '%s' "glibc-common" ;;
+        fedora:chntpw) printf '%s' "chntpw" ;;
+        fedora:reged) printf '%s' "chntpw" ;;
+        fedora:sampasswd) printf '%s' "chntpw" ;;
+        fedora:samusrgrp) printf '%s' "chntpw" ;;
 
         arch:qemu) printf '%s' "qemu-full" ;;
         arch:qemu_aarch64) printf '%s' "qemu-full" ;;
@@ -150,6 +158,10 @@ package_name() {
         arch:tar) printf '%s' "tar" ;;
         arch:zstd) printf '%s' "zstd" ;;
         arch:iconv) printf '%s' "glibc" ;;
+        arch:chntpw) printf '%s' "chntpw" ;;
+        arch:reged) printf '%s' "chntpw" ;;
+        arch:sampasswd) printf '%s' "chntpw" ;;
+        arch:samusrgrp) printf '%s' "chntpw" ;;
 
         suse:qemu) printf '%s' "qemu-x86" ;;
         suse:qemu_aarch64) printf '%s' "qemu-arm" ;;
@@ -176,6 +188,10 @@ package_name() {
         suse:tar) printf '%s' "tar" ;;
         suse:zstd) printf '%s' "zstd" ;;
         suse:iconv) printf '%s' "glibc" ;;
+        suse:chntpw) printf '%s' "chntpw" ;;
+        suse:reged) printf '%s' "chntpw" ;;
+        suse:sampasswd) printf '%s' "chntpw" ;;
+        suse:samusrgrp) printf '%s' "chntpw" ;;
 
         alpine:qemu) printf '%s' "qemu-system-x86_64" ;;
         alpine:qemu_aarch64) printf '%s' "qemu-system-aarch64" ;;
@@ -202,6 +218,10 @@ package_name() {
         alpine:tar) printf '%s' "tar" ;;
         alpine:zstd) printf '%s' "zstd" ;;
         alpine:iconv) printf '%s' "musl-utils" ;;
+        alpine:chntpw) printf '%s' "chntpw" ;;
+        alpine:reged) printf '%s' "chntpw" ;;
+        alpine:sampasswd) printf '%s' "chntpw" ;;
+        alpine:samusrgrp) printf '%s' "chntpw" ;;
 
         void:qemu) printf '%s' "qemu" ;;
         void:qemu_aarch64) printf '%s' "qemu" ;;
@@ -228,6 +248,10 @@ package_name() {
         void:tar) printf '%s' "tar" ;;
         void:zstd) printf '%s' "zstd" ;;
         void:iconv) printf '%s' "glibc" ;;
+        void:chntpw) printf '%s' "chntpw" ;;
+        void:reged) printf '%s' "chntpw" ;;
+        void:sampasswd) printf '%s' "chntpw" ;;
+        void:samusrgrp) printf '%s' "chntpw" ;;
 
         *) printf '%s' "" ;;
     esac
@@ -263,6 +287,10 @@ logical_present() {
         ntfs_3g) have mount.ntfs || grep -qw ntfs3 /proc/filesystems 2>/dev/null ;;
         ntfs_format) have mkfs.ntfs ;;
         wine) have wine && have wineboot ;;
+        chntpw) have chntpw ;;
+        reged) have reged ;;
+        sampasswd) have sampasswd ;;
+        samusrgrp) have samusrgrp ;;
         *) return 1 ;;
     esac
 }
@@ -333,6 +361,9 @@ ensure_dependencies() {
             required=(util_linux coreutils findutils dosfstools ntfs_3g ntfs_format wimlib http_client efibootmgr)
             optional=(gdisk)
             ;;
+        install_config)
+            required=(util_linux coreutils findutils ntfs_3g reged chntpw sampasswd)
+            ;;
         uefi)
             required=(efibootmgr)
             ;;
@@ -341,8 +372,8 @@ ensure_dependencies() {
             # (Fedora included) do not ship it in their default repositories.
             # The backend detects it and prints distribution-specific steps.
             required=(util_linux coreutils findutils ntfs_3g)
-            if [[ "$VED_SHELL" == "cmd" ]]; then
-                required+=(wine)
+            if [[ "$VED_SHELL" == "cmd" || "${VED_UPDATE_MANUAL:-0}" -eq 1 ]]; then
+                required+=(wine chntpw)
             fi
             if [[ "$VED_UPDATE_VM" -eq 1 ]]; then
                 required+=(http_client qemu_utils qemu_nbd dosfstools iconv)

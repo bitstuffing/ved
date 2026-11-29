@@ -4,6 +4,7 @@
 : "${VED_INSTALL_BCD_SYS_VERSION:=2.4}"
 : "${VED_INSTALL_PREPARE:=0}"
 : "${VED_INSTALL_WBM_OPTDATA:=}"
+: "${VED_INSTALL_PASSWORD:=}"
 VED_INSTALL_APPLY_CMD=()
 
 install_wimlib_command() {
@@ -599,25 +600,249 @@ install_install_boot() {
     install_ensure_windows_boot_entry
 }
 
+install_validate_account_name() {
+    local user="$1"
+    [[ "$user" =~ ^[A-Za-z0-9._-]{1,20}$ ]]
+}
+
+install_validate_account_password() {
+    local password="$1"
+    [[ "$password" != *'"'* && "$password" != *'%'* && "$password" != *'!'* &&
+       "$password" != *'|'* && "$password" != *'&'* && "$password" != *'<'* &&
+       "$password" != *'>'* && "$password" != *'^'* && "$password" != *\\* &&
+       "$password" != *'('* && "$password" != *')'* ]]
+}
+
+install_resolve_password() {
+    [[ -z "$VED_INSTALL_PASSWORD" ]] || return 0
+
+    if [[ -n "${VED_INSTALL_PASSWORD_FILE:-}" &&
+          -r "${VED_INSTALL_PASSWORD_FILE}" ]]; then
+        IFS= read -r VED_INSTALL_PASSWORD <"${VED_INSTALL_PASSWORD_FILE}" || true
+    elif [[ -t 0 ]]; then
+        read -r -s -p "$(t install_password_prompt)" VED_INSTALL_PASSWORD || true
+        printf '\n'
+    fi
+}
+
+install_write_firstboot_script() {
+    local user="$1" password="${2:-}" directory script setup_complete
+
+    directory="$VED_INSTALL_TARGET_MOUNT/Windows/Setup/Scripts"
+    mkdir -p "$directory" || die "$(t install_firstboot_failed "$directory")"
+    script="$directory/ved-configure.cmd"
+    setup_complete="$directory/SetupComplete.cmd"
+
+    cat >"$script" <<'CMD'
+@echo off
+setlocal
+
+:: Configuracion de usuario (cambia Administradores por Administrators en ISOs en ingles)
+set "USUARIO=__VED_USER__"
+set "PASS=__VED_PASS__"
+set "GRUPO_ADMIN=Administradores"
+for /f "tokens=*" %%G in ('powershell -NoProfile -Command ^"(Get-LocalGroup -SID S-1-5-32-544).Name^"') do set "GRUPO_ADMIN=%%G"
+
+echo [1/3] Creando y habilitando cuenta local "%USUARIO%"...
+if "%PASS%"=="" (
+    net user "%USUARIO%" /add
+) else (
+    net user "%USUARIO%" "%PASS%" /add
+)
+net user "%USUARIO%" /active:yes
+net localgroup "%GRUPO_ADMIN%" "%USUARIO%" /add
+
+echo [2/3] Aplicando claves del registro para omitir OOBE y cerrar Setup...
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v BypassNRO /t REG_DWORD /d 1 /f
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE" /v SkipMachineOOBE /t REG_DWORD /d 1 /f
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdminLogon /t REG_SZ /d 0 /f
+reg add "HKLM\SYSTEM\Setup\Status\ChildCompletion" /v setup.exe /t REG_DWORD /d 3 /f
+reg add "HKLM\SYSTEM\Setup" /v SetupType /t REG_DWORD /d 0 /f
+reg add "HKLM\SYSTEM\Setup" /v SystemSetupInProgress /t REG_DWORD /d 0 /f
+
+echo [3/3] Cuenta lista. Reinicia o cierra sesion para entrar con "%USUARIO%".
+endlocal
+exit /b 0
+CMD
+
+    sed -i \
+        -e "s|__VED_USER__|$user|" \
+        -e "s|__VED_PASS__|$password|" \
+        -e 's/$/\r/' \
+        "$script" || die "$(t install_firstboot_failed "$script")"
+
+    # Also cover the case where Windows Setup has not been finalised yet.
+    cat >"$setup_complete" <<'CMD'
+@echo off
+call "%~dp0ved-configure.cmd"
+exit /b 0
+CMD
+    sed -i 's/$/\r/' "$setup_complete" ||
+        die "$(t install_firstboot_failed "$setup_complete")"
+
+    printf '%s' "$script"
+}
+
+install_reged_import() {
+    local hive="$1" prefix="$2" reg="$3" out
+
+    out="$VED_RUN_DIR/install-reged-$(basename "$hive").log"
+    info "$(t install_reg_command)"
+
+    # reged exits 2 after a successful commit in the chntpw 140201 builds, so
+    # validate the transcript instead of relying on its status.
+    reged -C -I "$hive" "$prefix" "$reg" >"$out" 2>&1 || true
+    cat "$out"
+
+    if ! grep -Fq 'operation SUCCEEDED!' "$out" ||
+       { ! grep -Fq -- '- OK' "$out" && ! grep -Fq 'None!' "$out"; }; then
+        die "$(t install_reg_failed "$hive")"
+    fi
+}
+
+install_write_oobe_registry() {
+    local mount="$VED_INSTALL_TARGET_MOUNT" config software_reg system_reg
+    local firstboot="${1:-}" command escaped
+
+    have reged || die "$(t install_reged_missing)"
+    config="$mount/Windows/System32/config"
+    [[ -f "$config/SOFTWARE" && -f "$config/SYSTEM" ]] ||
+        die "$(t install_hive_missing "$config")"
+
+    software_reg="$VED_RUN_DIR/install-oobe-software.reg"
+    system_reg="$VED_RUN_DIR/install-oobe-system.reg"
+
+    {
+        printf 'Windows Registry Editor Version 5.00\r\n\r\n'
+        printf '[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE]\r\n'
+        printf '"BypassNRO"=dword:00000001\r\n'
+        printf '"SkipMachineOOBE"=dword:00000001\r\n'
+        printf '\r\n'
+        printf '[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon]\r\n'
+        printf '"AutoAdminLogon"="0"\r\n'
+        if [[ -n "$firstboot" ]]; then
+            command="cmd.exe /c \"$firstboot\""
+            escaped="${command//\\/\\\\}"
+            escaped="${escaped//\"/\\\"}"
+            printf '\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce]\r\n'
+            printf '"VEDConfigure"="%s"\r\n' "$escaped"
+        fi
+    } >"$software_reg" || die "$(t install_reg_failed "$software_reg")"
+
+    {
+        printf 'Windows Registry Editor Version 5.00\r\n\r\n'
+        printf '[HKEY_LOCAL_MACHINE\\SYSTEM\\Setup\\Status\\ChildCompletion]\r\n'
+        printf '"setup.exe"=dword:00000003\r\n'
+        printf '\r\n'
+        printf '[HKEY_LOCAL_MACHINE\\SYSTEM\\Setup]\r\n'
+        printf '"SetupType"=dword:00000000\r\n'
+        printf '"SystemSetupInProgress"=dword:00000000\r\n'
+    } >"$system_reg" || die "$(t install_reg_failed "$system_reg")"
+
+    install_reged_import "$config/SOFTWARE" \
+        'HKEY_LOCAL_MACHINE\SOFTWARE' "$software_reg"
+    install_reged_import "$config/SYSTEM" \
+        'HKEY_LOCAL_MACHINE\SYSTEM' "$system_reg"
+}
+
+install_sam_user_exists() {
+    local user="$1" sam="$2"
+
+    sampasswd -l "$sam" 2>/dev/null | awk -F: -v wanted="${user,,}" '
+        tolower($2) == wanted { found = 1 }
+        END { exit found ? 0 : 1 }
+    '
+}
+
+install_activate_offline_admin() {
+    local user="$1" sam="$2" log input
+
+    log="$VED_RUN_DIR/install-chntpw.log"
+    input="$VED_RUN_DIR/install-chntpw-input"
+    info "$(t install_account_sam_command "$user")"
+
+    # chntpw uses exit code 2 even when the hive was written successfully, so
+    # verify the transcript instead of the status.
+    printf '2\n3\ny\nq\ny\n' >"$input" ||
+        die "$(t install_account_sam_failed "$user")"
+    chntpw -u "$user" "$sam" <"$input" >"$log" 2>&1 || true
+
+    if grep -Fq 'Cannot find user' "$log"; then
+        die "$(t install_account_sam_failed "$user")"
+    fi
+    if ! grep -Fq 'OK' "$log" && ! grep -Fq 'None!' "$log"; then
+        die "$(t install_account_sam_failed "$user")"
+    fi
+}
+
+install_mount_is_readonly() {
+    local mount="$1" options
+
+    options="$(findmnt -no OPTIONS "$mount" 2>/dev/null || true)"
+    [[ -n "$options" ]] || return 1
+    printf '%s\n' "${options//,/$'\n'}" | grep -qx 'ro'
+}
+
+install_configure_existing_account() {
+    local answer user sam firstboot
+
+    if [[ -t 0 && "$VED_ASSUME_YES" -ne 1 ]]; then
+        answer="$(ask "$(t install_config_account_prompt)" "s")"
+        case "$answer" in
+            n|N|no|NO|No)
+                info "$(t install_config_skipped)"
+                return 0
+                ;;
+        esac
+        user="$(ask "$(t install_account_user "${VED_INSTALL_USER:-bit}")" \
+            "${VED_INSTALL_USER:-bit}")"
+    else
+        [[ -n "$VED_INSTALL_USER" ]] ||
+            die "$(t install_config_user_required)"
+        user="$VED_INSTALL_USER"
+    fi
+
+    install_validate_account_name "$user" ||
+        die "$(t install_account_invalid "$user")"
+    VED_INSTALL_USER="$user"
+
+    have chntpw || die "$(t install_sam_tools_missing)"
+    have sampasswd || die "$(t install_sam_tools_missing)"
+    sam="$VED_INSTALL_TARGET_MOUNT/Windows/System32/config/SAM"
+    [[ -f "$sam" ]] || die "$(t install_hive_missing "$sam")"
+
+    if install_sam_user_exists "$user" "$sam"; then
+        install_activate_offline_admin "$user" "$sam"
+        install_write_oobe_registry
+        info "$(t install_account_activated "$user")"
+        info "$(t install_config_reboot_hint)"
+        return 0
+    fi
+
+    # chntpw cannot create a new SAM account non-interactively. Stage the
+    # user-supplied first-boot script instead: RunOnce (and SetupComplete.cmd,
+    # if Setup has not finished yet) launches it after the next boot.
+    warn "$(t install_config_user_missing "$user")"
+    install_resolve_password
+    install_validate_account_password "$VED_INSTALL_PASSWORD" ||
+        die "$(t install_account_password_invalid)"
+    info "$(t install_config_preparing "$user")"
+    firstboot="$(install_write_firstboot_script "$user" "$VED_INSTALL_PASSWORD")"
+    install_write_oobe_registry "$firstboot"
+    info "$(t install_config_staged "$user")"
+}
+
 install_write_unattend() {
-    local directory password="" escaped_user escaped_password
+    local directory
 
     [[ "$VED_DRY_RUN" -eq 1 ]] && return 0
 
+    # Keep this minimal: account creation and the Setup-state registry keys are
+    # deliberately applied later by the install-config backend, after Windows
+    # has booted once. Injecting them into a freshly applied image can make
+    # Windows Setup enter recovery.
     directory="$VED_INSTALL_TARGET_MOUNT/Windows/Panther"
     mkdir -p "$directory" || die "$(t install_unattend_failed "$directory")"
-
-    if [[ -n "$VED_INSTALL_USER" ]]; then
-        if [[ -n "${VED_INSTALL_PASSWORD_FILE:-}" && -r "${VED_INSTALL_PASSWORD_FILE}" ]]; then
-            IFS= read -r password < "${VED_INSTALL_PASSWORD_FILE}" || true
-        elif [[ -t 0 ]]; then
-            read -r -s -p "$(t install_password_prompt)" password || true
-            printf '\n'
-        fi
-    fi
-
-    escaped_user="$(install_xml_escape "$VED_INSTALL_USER")"
-    escaped_password="$(install_xml_escape "$password")"
 
     {
         printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>'
@@ -631,25 +856,11 @@ install_write_unattend() {
         printf '%s\n' '        <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>'
         printf '%s\n' '        <ProtectYourPC>3</ProtectYourPC>'
         printf '%s\n' '      </OOBE>'
-        if [[ -n "$VED_INSTALL_USER" ]]; then
-            printf '%s\n' '      <UserAccounts>'
-            printf '%s\n' '        <LocalAccounts>'
-            printf '%s\n' '          <LocalAccount wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">'
-            printf '            <Name>%s</Name>\n' "$escaped_user"
-            printf '            <DisplayName>%s</DisplayName>\n' "$escaped_user"
-            printf '            <Group>Administrators</Group>\n'
-            printf '            <Password><Value>%s</Value><PlainText>true</PlainText></Password>\n' "$escaped_password"
-            printf '%s\n' '          </LocalAccount>'
-            printf '%s\n' '        </LocalAccounts>'
-            printf '%s\n' '      </UserAccounts>'
-        fi
         printf '%s\n' '    </component>'
         printf '%s\n' '  </settings>'
         printf '%s\n' '</unattend>'
     } > "$directory/unattend.xml" ||
         die "$(t install_unattend_failed "$directory")"
-
-    unset password
 }
 
 install_dry_run_plan() {
@@ -685,6 +896,21 @@ install_dry_run_plan() {
         print_command "$(install_bcd_sys_url)"
         print_command bcd-sys "$VED_INSTALL_RUN_TARGET" -s "$VED_INSTALL_RUN_ESP"
     fi
+}
+
+install_config_dry_run_plan() {
+    local target="${VED_INSTALL_RUN_TARGET:-<mount>}"
+    local user="${VED_INSTALL_USER:-bit}"
+    local partition="${VED_INSTALL_PARTITION:-<partition>}"
+
+    info "$(t dry_run)"
+    print_command mount -o rw "$partition" "$target"
+    print_command chntpw -u "$user" "$target/Windows/System32/config/SAM"
+    print_command write "$target/Windows/Setup/Scripts/ved-configure.cmd"
+    print_command reged -C -I "$target/Windows/System32/config/SOFTWARE" \
+        'HKEY_LOCAL_MACHINE\SOFTWARE' '<oobe-software.reg>'
+    print_command reged -C -I "$target/Windows/System32/config/SYSTEM" \
+        'HKEY_LOCAL_MACHINE\SYSTEM' '<oobe-system.reg>'
 }
 
 install_boot_with_qemu() {
@@ -790,5 +1016,48 @@ backend_install() {
     info "$(t install_done "$VED_INSTALL_PARTITION")"
     info "$(t install_next_hint)"
     info "$(t install_stale_entry_hint)"
+    info "$(t install_config_hint "$VED_INSTALL_PARTITION")"
     install_finish
+}
+
+backend_install_config() {
+    local mounted parent old_write
+
+    VED_INSTALL_RUN_TARGET="$VED_RUN_DIR/windows"
+
+    if [[ "$VED_DRY_RUN" -eq 1 ]]; then
+        install_config_dry_run_plan
+        return 0
+    fi
+
+    [[ -b "$VED_INSTALL_PARTITION" ]] ||
+        die "$(t partition_missing "$VED_INSTALL_PARTITION")"
+
+    if [[ -n "$VED_DISK" ]]; then
+        parent="$(install_disk_parent "$VED_INSTALL_PARTITION")"
+        [[ "$(readlink -f "$parent")" == "$(readlink -f "$VED_DISK")" ]] ||
+            die "$(t install_partition_wrong_disk "$VED_INSTALL_PARTITION" "$VED_DISK")"
+    fi
+
+    mounted="$(install_partition_mountpoint "$VED_INSTALL_PARTITION")"
+    if [[ -n "$mounted" ]]; then
+        install_mount_is_readonly "$mounted" &&
+            die "$(t install_target_readonly "$mounted")"
+        VED_INSTALL_TARGET_MOUNT="$mounted"
+        info "$(t install_target_reused "$VED_INSTALL_PARTITION" "$mounted")"
+    else
+        # Reuse the shared Windows mounter so hibernation/Fast Startup and
+        # BitLocker are checked before any write to the partition.
+        old_write="$VED_WINDOWS_WRITE"
+        VED_WINDOWS_WRITE=1
+        windows_mount_partition "$VED_INSTALL_PARTITION" "$VED_INSTALL_RUN_TARGET"
+        VED_WINDOWS_WRITE="$old_write"
+        VED_INSTALL_TARGET_MOUNT="$VED_WINDOWS_MOUNT"
+    fi
+
+    install_mount_target
+    install_configure_existing_account
+
+    sync
+    info "$(t install_config_done)"
 }

@@ -58,6 +58,7 @@ VED_UPDATE_AUTO="${VED_UPDATE_AUTO:-0}"
 VED_UPDATE_KB="${VED_UPDATE_KB:-}"
 VED_UPDATE_SHOW_STATUS="${VED_UPDATE_SHOW_STATUS:-0}"
 VED_UPDATE_VM="${VED_UPDATE_VM:-0}"
+VED_UPDATE_MANUAL="${VED_UPDATE_MANUAL:-0}"
 VED_UPDATE_BOOT_ENTRY=""
 VED_CREATE_WIN_BOOT_ENTRY=0
 VED_CREATED_WIN_BOOT_ENTRY=""
@@ -412,7 +413,7 @@ ensure_root() {
 
     info "$(t rerun_sudo)"
     exec sudo \
-        --preserve-env=DISPLAY,WAYLAND_DISPLAY,XAUTHORITY,XDG_RUNTIME_DIR,XDG_SESSION_TYPE,DBUS_SESSION_BUS_ADDRESS,VED_LANG,LANG,LC_ALL,LC_MESSAGES,VED_BACKEND,VED_CONFIG,VED_ASSUME_YES,VED_VERBOSE,VED_NO_INSTALL,VED_KEEP_TEMP,VED_SHELL,VED_SHELL_SET,VED_WINDOWS_WRITE,VED_WINDOWS_DRIVE,VED_WINDOWS_WRITE_SET,VED_UPDATE_AUTO,VED_UPDATE_KB,VED_UPDATE_SHOW_STATUS,VED_UPDATE_VM,VED_IMAGE,VED_ESP,VED_DOCKER_STORAGE,VED_DOCKER_RESET,VED_DOCKER_LIST,VED_DOCKER_PRUNE,VED_INSTALL_SOURCE,VED_INSTALL_WIM,VED_INSTALL_PARTITION,VED_INSTALL_EDITION,VED_INSTALL_USER,VED_INSTALL_STORAGE,VED_INSTALL_BCD_SYS,VED_INSTALL_PASSWORD_FILE,VED_INSTALL_FORMAT,VED_INSTALL_PREPARE,VED_INSTALL_NO_BCD,VED_INSTALL_APPLY_MODE,VED_BOOT_ENTRY,VED_UEFI_DELETE_WINDOWS,VED_UEFI_LIST_ONLY \
+        --preserve-env=DISPLAY,WAYLAND_DISPLAY,XAUTHORITY,XDG_RUNTIME_DIR,XDG_SESSION_TYPE,DBUS_SESSION_BUS_ADDRESS,VED_LANG,LANG,LC_ALL,LC_MESSAGES,VED_BACKEND,VED_CONFIG,VED_ASSUME_YES,VED_VERBOSE,VED_NO_INSTALL,VED_KEEP_TEMP,VED_SHELL,VED_SHELL_SET,VED_WINDOWS_WRITE,VED_WINDOWS_DRIVE,VED_WINDOWS_WRITE_SET,VED_UPDATE_AUTO,VED_UPDATE_KB,VED_UPDATE_SHOW_STATUS,VED_UPDATE_VM,VED_UPDATE_MANUAL,VED_IMAGE,VED_ESP,VED_DOCKER_STORAGE,VED_DOCKER_RESET,VED_DOCKER_LIST,VED_DOCKER_PRUNE,VED_INSTALL_SOURCE,VED_INSTALL_WIM,VED_INSTALL_PARTITION,VED_INSTALL_EDITION,VED_INSTALL_USER,VED_INSTALL_STORAGE,VED_INSTALL_BCD_SYS,VED_INSTALL_PASSWORD_FILE,VED_INSTALL_FORMAT,VED_INSTALL_PREPARE,VED_INSTALL_NO_BCD,VED_INSTALL_APPLY_MODE,VED_BOOT_ENTRY,VED_UEFI_DELETE_WINDOWS,VED_UEFI_LIST_ONLY \
         -- "$VED_MAIN" "$@"
 }
 
@@ -917,6 +918,10 @@ parse_cli() {
             --update-status)
                 VED_UPDATE_SHOW_STATUS=1
                 ;;
+            --update-manual)
+                VED_UPDATE_MANUAL=1
+                [[ "$VED_WINDOWS_WRITE_SET" -eq 1 ]] || VED_WINDOWS_WRITE=1
+                ;;
             --graphical)
                 VED_GRAPHICAL=1
                 ;;
@@ -1000,13 +1005,21 @@ parse_cli() {
     done
 
     case "${VED_BACKEND,,}" in
-        qemu|chroot|nspawn|docker|install|uefi) VED_BACKEND="${VED_BACKEND,,}" ;;
+        qemu|chroot|nspawn|docker|install|install_config|uefi) VED_BACKEND="${VED_BACKEND,,}" ;;
         oci|docker-image) VED_BACKEND="docker" ;;
         powershell|pwsh|windows) VED_BACKEND="powershell" ;;
         install-windows|windows-install|wininstall|wintogo) VED_BACKEND="install" ;;
+        install-config|configure-install|config-install|windows-config) VED_BACKEND="install_config" ;;
         efi|efibootmgr|boot-manager|bootmanager) VED_BACKEND="uefi" ;;
         *) die "$(t backend_invalid "$VED_BACKEND")" ;;
     esac
+
+    # -p is the general partition flag; the Windows installation backends use
+    # it as an alias for their target partition.
+    if [[ "$VED_BACKEND" == "install" || "$VED_BACKEND" == "install_config" ]] &&
+       [[ -z "$VED_INSTALL_PARTITION" && -n "$VED_ROOT_PARTITION" ]]; then
+        VED_INSTALL_PARTITION="$VED_ROOT_PARTITION"
+    fi
 
     # The VM update mode still stages from the Windows partition through the
     # PowerShell backend; only the apply/reboot phase moves into QEMU/KVM.
@@ -1039,6 +1052,16 @@ parse_cli() {
     if [[ "$VED_UPDATE_SHOW_STATUS" -eq 1 ]]; then
         VED_SHELL="update"
         VED_SHELL_SET=1
+    fi
+
+    if [[ "$VED_UPDATE_MANUAL" -eq 1 ]]; then
+        if [[ "$VED_UPDATE_AUTO" -eq 1 || "$VED_UPDATE_VM" -eq 1 ||
+              "$VED_UPDATE_SHOW_STATUS" -eq 1 ]]; then
+            die "$(t windows_update_manual_conflict)"
+        fi
+        VED_SHELL="update"
+        VED_SHELL_SET=1
+        [[ "$VED_WINDOWS_WRITE_SET" -eq 1 ]] || VED_WINDOWS_WRITE=1
     fi
 
     if [[ "$VED_UPDATE_AUTO" -eq 1 ]]; then
@@ -1188,8 +1211,8 @@ ved_main() {
         run_args+=(--backend "$VED_BACKEND")
 
         if [[ "$VED_BACKEND" != "docker" && "$VED_BACKEND" != "install" &&
-              "$VED_BACKEND" != "uefi" && -z "$VED_DISK" &&
-              -z "$VED_ROOT_PARTITION" ]]; then
+              "$VED_BACKEND" != "install_config" && "$VED_BACKEND" != "uefi" &&
+              -z "$VED_DISK" && -z "$VED_ROOT_PARTITION" ]]; then
             select_disk
             run_args+=(--disk "$VED_DISK")
         fi
@@ -1226,6 +1249,20 @@ ved_main() {
         [[ "$VED_INSTALL_PREPARE" -eq 0 ]] || run_args+=(--prepare-disk)
     fi
 
+    if [[ "$VED_BACKEND" == "install_config" && -t 0 ]]; then
+        if [[ -z "$VED_DISK" && -n "$VED_INSTALL_PARTITION" ]]; then
+            VED_DISK="$(install_disk_parent "$VED_INSTALL_PARTITION")"
+            run_args+=(--disk "$VED_DISK")
+        elif [[ -z "$VED_DISK" ]]; then
+            select_disk
+            run_args+=(--disk "$VED_DISK")
+        fi
+        if [[ -z "$VED_INSTALL_PARTITION" ]]; then
+            select_install_config_partition
+            run_args+=(--target-partition "$VED_INSTALL_PARTITION")
+        fi
+    fi
+
     if [[ "$VED_UPDATE_VM" -eq 1 && -z "$VED_DISK" &&
           -z "$VED_ROOT_PARTITION" ]]; then
         if [[ -t 0 ]]; then
@@ -1242,7 +1279,8 @@ ved_main() {
     fi
 
     if [[ "$VED_BACKEND" != "qemu" && "$VED_BACKEND" != "powershell" &&
-          "$VED_BACKEND" != "install" && "$VED_BACKEND" != "uefi" && -t 0 ]]; then
+          "$VED_BACKEND" != "install" && "$VED_BACKEND" != "install_config" &&
+          "$VED_BACKEND" != "uefi" && -t 0 ]]; then
         select_session
         run_args+=(--session "$VED_SESSION")
         if [[ "$VED_SESSION" == "app" || "$VED_SESSION" == "desktop" ]]; then
@@ -1254,7 +1292,9 @@ ved_main() {
     if [[ "$VED_BACKEND" == "powershell" && "$VED_SHELL_SET" -eq 0 && -t 0 ]]; then
         select_shell
         run_args+=(--shell "$VED_SHELL")
-        if [[ "$VED_UPDATE_VM" -eq 1 ]]; then
+        if [[ "$VED_UPDATE_MANUAL" -eq 1 ]]; then
+            run_args+=(--update-manual --windows-write)
+        elif [[ "$VED_UPDATE_VM" -eq 1 ]]; then
             run_args+=(--auto-vm)
         elif [[ "$VED_UPDATE_AUTO" -eq 1 ]]; then
             run_args+=(--auto)
@@ -1281,6 +1321,7 @@ ved_main() {
         docker) backend_docker ;;
         powershell) backend_powershell ;;
         install) backend_install ;;
+        install_config) backend_install_config ;;
         uefi) backend_uefi ;;
     esac
 }

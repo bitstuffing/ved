@@ -47,6 +47,8 @@ source "$VED_ROOT/lib/backends/nspawn.sh"
 source "$VED_ROOT/lib/backends/powershell.sh"
 # shellcheck source=lib/backends/install.sh
 source "$VED_ROOT/lib/backends/install.sh"
+# shellcheck source=lib/backends/drivers.sh
+source "$VED_ROOT/lib/backends/drivers.sh"
 # shellcheck source=lib/backends/snapshot.sh
 source "$VED_ROOT/lib/backends/snapshot.sh"
 # shellcheck source=lib/backends/uefi.sh

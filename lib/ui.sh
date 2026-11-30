@@ -65,6 +65,7 @@ select_backend() {
     printf '  7) %s\n' "$(t backend_uefi)"
     printf '  8) %s\n' "$(t backend_install_config)"
     printf '  9) %s\n' "$(t backend_snapshot)"
+    printf ' 10) %s\n' "$(t backend_drivers)"
     echo
 
     option="$(ask "$(t select_backend_prompt)" "1")"
@@ -78,6 +79,7 @@ select_backend() {
         7) VED_BACKEND="uefi" ;;
         8) VED_BACKEND="install_config" ;;
         9) VED_BACKEND="snapshot" ;;
+        10) VED_BACKEND="drivers" ;;
         *) die "$(t invalid_option)" ;;
     esac
     VED_BACKEND_SET=1
@@ -288,6 +290,11 @@ select_snapshot_restore_target() {
         snapshot_restore_target_title snapshot_restore_target_prompt
 }
 
+select_drivers_partition() {
+    select_snapshot_partition drivers_partition_title drivers_partition_prompt
+    VED_DRIVERS_PARTITION="$VED_INSTALL_PARTITION"
+}
+
 select_snapshot_action() {
     local option
 
@@ -305,6 +312,29 @@ select_snapshot_action() {
         3) VED_SNAPSHOT_ACTION="list" ;;
         *) die "$(t invalid_option)" ;;
     esac
+}
+
+select_drivers_action() {
+    local option
+
+    echo
+    info "$(t drivers_action_title)"
+    printf '  1) %s\n' "$(t drivers_action_scan)"
+    printf '  2) %s\n' "$(t drivers_action_install)"
+    printf '  3) %s\n' "$(t drivers_action_list)"
+    echo
+
+    option="$(ask "$(t drivers_action_prompt)" "1")"
+    case "$option" in
+        1) VED_DRIVERS_ACTION="scan" ;;
+        2) VED_DRIVERS_ACTION="install" ;;
+        3) VED_DRIVERS_ACTION="list" ;;
+        *) die "$(t invalid_option)" ;;
+    esac
+
+    if [[ "$VED_DRIVERS_ACTION" == "install" && -z "$VED_DRIVERS_DRIVER_DIR" ]]; then
+        VED_DRIVERS_DRIVER_DIR="$(ask "$(t drivers_dir_prompt)" "")"
+    fi
 }
 
 select_snapshot_mode() {
@@ -696,6 +726,14 @@ show_configuration() {
         msg snapshot_target_label "${VED_SNAPSHOT_PARTITION:-}"
         msg snapshot_name_label "${VED_SNAPSHOT_NAME:-}"
         msg snapshot_storage_label "${VED_SNAPSHOT_STORAGE:-$(snapshot_storage_dir)}"
+    fi
+    if [[ "$VED_BACKEND" == "drivers" ]]; then
+        msg drivers_action_label "${VED_DRIVERS_ACTION:-}"
+        msg drivers_target_label "${VED_DRIVERS_PARTITION:-}"
+        if [[ -n "$VED_DRIVERS_DRIVER_DIR" ]]; then
+            msg drivers_dir_label "$VED_DRIVERS_DRIVER_DIR"
+        fi
+        msg drivers_storage_label "${VED_DRIVERS_STORAGE:-$(drivers_storage_dir)}"
     fi
     if [[ -n "$VED_IMAGE" ]]; then
         msg image_label "$VED_IMAGE"

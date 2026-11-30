@@ -98,6 +98,8 @@ package_name() {
         debian:tar) printf '%s' "tar" ;;
         debian:zstd) printf '%s' "zstd" ;;
         debian:iconv) printf '%s' "libc-bin" ;;
+        debian:jq) printf '%s' "jq" ;;
+        debian:sevenzip) printf '%s' "p7zip-full" ;;
         debian:chntpw) printf '%s' "chntpw" ;;
         debian:reged) printf '%s' "chntpw" ;;
         debian:sampasswd) printf '%s' "chntpw" ;;
@@ -367,6 +369,10 @@ ensure_dependencies() {
         snapshot)
             required=(util_linux coreutils findutils ntfs_3g tar)
             optional=(zstd)
+            ;;
+        drivers)
+            required=(util_linux coreutils findutils ntfs_3g reged)
+            optional=(iconv)
             ;;
         uefi)
             required=(efibootmgr)

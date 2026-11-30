@@ -95,6 +95,22 @@ VED_SNAPSHOT_PARTITION="${VED_SNAPSHOT_PARTITION:-}"
 VED_SNAPSHOT_LIST="${VED_SNAPSHOT_LIST:-0}"
 VED_SNAPSHOT_COMPRESS="${VED_SNAPSHOT_COMPRESS:-1}"
 
+# Windows driver audit and local driver staging
+VED_DRIVERS_ACTION="${VED_DRIVERS_ACTION:-}"
+VED_DRIVERS_PARTITION="${VED_DRIVERS_PARTITION:-}"
+VED_DRIVERS_STORAGE="${VED_DRIVERS_STORAGE:-}"
+VED_DRIVERS_DRIVER_DIR="${VED_DRIVERS_DRIVER_DIR:-}"
+VED_DRIVERS_LIST="${VED_DRIVERS_LIST:-0}"
+VED_DRIVERDEX_REPORT="${VED_DRIVERDEX_REPORT:-}"
+VED_DRIVERDEX_CACHE="${VED_DRIVERDEX_CACHE:-}"
+VED_DRIVERDEX_OUTPUT="${VED_DRIVERDEX_OUTPUT:-}"
+VED_DRIVERDEX_MAX_CANDIDATES="${VED_DRIVERDEX_MAX_CANDIDATES:-10}"
+VED_DRIVERDEX_REFRESH="${VED_DRIVERDEX_REFRESH:-0}"
+VED_DRIVERDEX_SEARCH_ONLY="${VED_DRIVERDEX_SEARCH_ONLY:-0}"
+VED_DRIVERDEX_DOWNLOAD_ONLY="${VED_DRIVERDEX_DOWNLOAD_ONLY:-0}"
+VED_DRIVERDEX_START="${VED_DRIVERDEX_START:-0}"
+VED_DRIVERDEX_END="${VED_DRIVERDEX_END:-}"
+
 # UEFI boot entry manager (efibootmgr backend)
 VED_BOOT_ENTRY="${VED_BOOT_ENTRY:-}"
 VED_UEFI_DELETE_WINDOWS="${VED_UEFI_DELETE_WINDOWS:-0}"
@@ -423,7 +439,7 @@ ensure_root() {
 
     info "$(t rerun_sudo)"
     exec sudo \
-        --preserve-env=DISPLAY,WAYLAND_DISPLAY,XAUTHORITY,XDG_RUNTIME_DIR,XDG_SESSION_TYPE,DBUS_SESSION_BUS_ADDRESS,VED_LANG,LANG,LC_ALL,LC_MESSAGES,VED_BACKEND,VED_CONFIG,VED_ASSUME_YES,VED_VERBOSE,VED_NO_INSTALL,VED_KEEP_TEMP,VED_SHELL,VED_SHELL_SET,VED_WINDOWS_WRITE,VED_WINDOWS_DRIVE,VED_WINDOWS_WRITE_SET,VED_UPDATE_AUTO,VED_UPDATE_KB,VED_UPDATE_SHOW_STATUS,VED_UPDATE_VM,VED_UPDATE_MANUAL,VED_IMAGE,VED_ESP,VED_DOCKER_STORAGE,VED_DOCKER_RESET,VED_DOCKER_LIST,VED_DOCKER_PRUNE,VED_INSTALL_SOURCE,VED_INSTALL_WIM,VED_INSTALL_PARTITION,VED_INSTALL_EDITION,VED_INSTALL_USER,VED_INSTALL_STORAGE,VED_INSTALL_BCD_SYS,VED_INSTALL_PASSWORD_FILE,VED_INSTALL_FORMAT,VED_INSTALL_PREPARE,VED_INSTALL_NO_BCD,VED_INSTALL_APPLY_MODE,VED_SNAPSHOT_ACTION,VED_SNAPSHOT_MODE,VED_SNAPSHOT_MODE_SET,VED_SNAPSHOT_NAME,VED_SNAPSHOT_STORAGE,VED_SNAPSHOT_PARTITION,VED_SNAPSHOT_LIST,VED_SNAPSHOT_COMPRESS,VED_BOOT_ENTRY,VED_UEFI_DELETE_WINDOWS,VED_UEFI_LIST_ONLY \
+        --preserve-env=DISPLAY,WAYLAND_DISPLAY,XAUTHORITY,XDG_RUNTIME_DIR,XDG_SESSION_TYPE,DBUS_SESSION_BUS_ADDRESS,VED_LANG,LANG,LC_ALL,LC_MESSAGES,VED_BACKEND,VED_CONFIG,VED_ASSUME_YES,VED_VERBOSE,VED_NO_INSTALL,VED_KEEP_TEMP,VED_SHELL,VED_SHELL_SET,VED_WINDOWS_WRITE,VED_WINDOWS_DRIVE,VED_WINDOWS_WRITE_SET,VED_UPDATE_AUTO,VED_UPDATE_KB,VED_UPDATE_SHOW_STATUS,VED_UPDATE_VM,VED_UPDATE_MANUAL,VED_IMAGE,VED_ESP,VED_DOCKER_STORAGE,VED_DOCKER_RESET,VED_DOCKER_LIST,VED_DOCKER_PRUNE,VED_INSTALL_SOURCE,VED_INSTALL_WIM,VED_INSTALL_PARTITION,VED_INSTALL_EDITION,VED_INSTALL_USER,VED_INSTALL_STORAGE,VED_INSTALL_BCD_SYS,VED_INSTALL_PASSWORD_FILE,VED_INSTALL_FORMAT,VED_INSTALL_PREPARE,VED_INSTALL_NO_BCD,VED_INSTALL_APPLY_MODE,VED_SNAPSHOT_ACTION,VED_SNAPSHOT_MODE,VED_SNAPSHOT_MODE_SET,VED_SNAPSHOT_NAME,VED_SNAPSHOT_STORAGE,VED_SNAPSHOT_PARTITION,VED_SNAPSHOT_LIST,VED_SNAPSHOT_COMPRESS,VED_DRIVERS_ACTION,VED_DRIVERS_PARTITION,VED_DRIVERS_STORAGE,VED_DRIVERS_DRIVER_DIR,VED_DRIVERS_LIST,VED_DRIVERDEX_REPORT,VED_DRIVERDEX_CACHE,VED_DRIVERDEX_OUTPUT,VED_DRIVERDEX_MAX_CANDIDATES,VED_DRIVERDEX_REFRESH,VED_DRIVERDEX_SEARCH_ONLY,VED_DRIVERDEX_DOWNLOAD_ONLY,VED_DRIVERDEX_START,VED_DRIVERDEX_END,VED_BOOT_ENTRY,VED_UEFI_DELETE_WINDOWS,VED_UEFI_LIST_ONLY \
         -- "$VED_MAIN" "$@"
 }
 
@@ -973,6 +989,90 @@ parse_cli() {
             --snapshot-no-compress)
                 VED_SNAPSHOT_COMPRESS=0
                 ;;
+            --drivers-action|--drivers-partition|--drivers-storage|--driver-dir|--drivers-dir)
+                VED_BACKEND="drivers"
+                VED_BACKEND_SET=1
+                case "$arg" in
+                    --drivers-action) VED_DRIVERS_ACTION="${2:-}" ;;
+                    --drivers-partition) VED_DRIVERS_PARTITION="${2:-}" ;;
+                    --drivers-storage) VED_DRIVERS_STORAGE="${2:-}" ;;
+                    --driver-dir|--drivers-dir) VED_DRIVERS_DRIVER_DIR="${2:-}" ;;
+                esac
+                shift
+                ;;
+            --drivers-action=*)
+                VED_BACKEND="drivers"
+                VED_BACKEND_SET=1
+                VED_DRIVERS_ACTION="${arg#*=}"
+                ;;
+            --drivers-partition=*)
+                VED_BACKEND="drivers"
+                VED_BACKEND_SET=1
+                VED_DRIVERS_PARTITION="${arg#*=}"
+                ;;
+            --drivers-storage=*)
+                VED_BACKEND="drivers"
+                VED_BACKEND_SET=1
+                VED_DRIVERS_STORAGE="${arg#*=}"
+                ;;
+            --driver-dir=*|--drivers-dir=*)
+                VED_BACKEND="drivers"
+                VED_BACKEND_SET=1
+                VED_DRIVERS_DRIVER_DIR="${arg#*=}"
+                ;;
+            --install-drivers)
+                VED_BACKEND="drivers"
+                VED_BACKEND_SET=1
+                VED_DRIVERS_ACTION="install"
+                ;;
+            --list-driver-reports|--drivers-list)
+                VED_BACKEND="drivers"
+                VED_BACKEND_SET=1
+                VED_DRIVERS_LIST=1
+                VED_DRIVERS_ACTION="list"
+                ;;
+            --driverdex|--download-drivers|--driverdex-download)
+                VED_BACKEND="drivers"
+                VED_BACKEND_SET=1
+                VED_DRIVERS_ACTION="download"
+                ;;
+            --driverdex-search|--search-drivers)
+                VED_BACKEND="drivers"
+                VED_BACKEND_SET=1
+                VED_DRIVERS_ACTION="download"
+                VED_DRIVERDEX_SEARCH_ONLY=1
+                ;;
+            --driverdex-search-only)
+                VED_DRIVERDEX_SEARCH_ONLY=1
+                ;;
+            --driverdex-refresh)
+                VED_DRIVERDEX_REFRESH=1
+                ;;
+            --driverdex-download-only)
+                VED_DRIVERDEX_DOWNLOAD_ONLY=1
+                ;;
+            --driverdex-report|--driverdex-cache|--driverdex-output|\
+            --driverdex-max-candidates|--driverdex-start|--driverdex-end)
+                VED_BACKEND="drivers"
+                VED_BACKEND_SET=1
+                case "$arg" in
+                    --driverdex-report) VED_DRIVERDEX_REPORT="${2:-}" ;;
+                    --driverdex-cache) VED_DRIVERDEX_CACHE="${2:-}" ;;
+                    --driverdex-output) VED_DRIVERDEX_OUTPUT="${2:-}" ;;
+                    --driverdex-max-candidates) VED_DRIVERDEX_MAX_CANDIDATES="${2:-}" ;;
+                    --driverdex-start) VED_DRIVERDEX_START="${2:-}" ;;
+                    --driverdex-end) VED_DRIVERDEX_END="${2:-}" ;;
+                esac
+                shift
+                ;;
+            --driverdex-report=*) VED_DRIVERDEX_REPORT="${arg#*=}" ;;
+            --driverdex-cache=*) VED_DRIVERDEX_CACHE="${arg#*=}" ;;
+            --driverdex-output=*) VED_DRIVERDEX_OUTPUT="${arg#*=}" ;;
+            --driverdex-max-candidates=*)
+                VED_DRIVERDEX_MAX_CANDIDATES="${arg#*=}"
+                ;;
+            --driverdex-start=*) VED_DRIVERDEX_START="${arg#*=}" ;;
+            --driverdex-end=*) VED_DRIVERDEX_END="${arg#*=}" ;;
             --auto)
                 VED_UPDATE_AUTO=1
                 ;;
@@ -1077,12 +1177,22 @@ parse_cli() {
     done
 
     case "${VED_BACKEND,,}" in
-        qemu|chroot|nspawn|docker|install|install_config|snapshot|uefi) VED_BACKEND="${VED_BACKEND,,}" ;;
+        qemu|chroot|nspawn|docker|install|install_config|snapshot|drivers|uefi) VED_BACKEND="${VED_BACKEND,,}" ;;
         oci|docker-image) VED_BACKEND="docker" ;;
         powershell|pwsh|windows) VED_BACKEND="powershell" ;;
         install-windows|windows-install|wininstall|wintogo) VED_BACKEND="install" ;;
         install-config|configure-install|config-install|windows-config) VED_BACKEND="install_config" ;;
         snap|windows-snapshot|win-snapshot|backup|restore) VED_BACKEND="snapshot" ;;
+        drivers|windows-drivers|win-drivers|driver-audit|driver-scan) VED_BACKEND="drivers" ;;
+        driverdex|windows-driverdex|download-drivers)
+            VED_BACKEND="drivers"
+            [[ -n "$VED_DRIVERS_ACTION" ]] || VED_DRIVERS_ACTION="download"
+            ;;
+        search-drivers)
+            VED_BACKEND="drivers"
+            VED_DRIVERS_ACTION="download"
+            VED_DRIVERDEX_SEARCH_ONLY=1
+            ;;
         efi|efibootmgr|boot-manager|bootmanager) VED_BACKEND="uefi" ;;
         *) die "$(t backend_invalid "$VED_BACKEND")" ;;
     esac
@@ -1090,13 +1200,17 @@ parse_cli() {
     # -p is the general partition flag; the Windows installation and snapshot
     # backends use it as an alias for their target partition.
     if [[ "$VED_BACKEND" == "install" || "$VED_BACKEND" == "install_config" ||
-          "$VED_BACKEND" == "snapshot" ]] &&
+          "$VED_BACKEND" == "snapshot" || "$VED_BACKEND" == "drivers" ]] &&
        [[ -z "$VED_INSTALL_PARTITION" && -n "$VED_ROOT_PARTITION" ]]; then
         VED_INSTALL_PARTITION="$VED_ROOT_PARTITION"
     fi
     if [[ "$VED_BACKEND" == "snapshot" && -z "$VED_SNAPSHOT_PARTITION" &&
           -n "$VED_INSTALL_PARTITION" ]]; then
         VED_SNAPSHOT_PARTITION="$VED_INSTALL_PARTITION"
+    fi
+    if [[ "$VED_BACKEND" == "drivers" && -z "$VED_DRIVERS_PARTITION" &&
+          -n "$VED_INSTALL_PARTITION" ]]; then
+        VED_DRIVERS_PARTITION="$VED_INSTALL_PARTITION"
     fi
 
     case "${VED_SNAPSHOT_ACTION,,}" in
@@ -1107,6 +1221,26 @@ parse_cli() {
         files|file|fs|tar|raw|image|block|dd) : ;;
         *) die "$(t snapshot_mode_invalid "$VED_SNAPSHOT_MODE")" ;;
     esac
+    case "${VED_DRIVERS_ACTION,,}" in
+        ""|scan|audit|install|list|download|driverdex) : ;;
+        *) die "$(t drivers_action_invalid "$VED_DRIVERS_ACTION")" ;;
+    esac
+    if [[ "${VED_DRIVERS_ACTION,,}" == "install" && -z "$VED_DRIVERS_DRIVER_DIR" && "$VED_DRIVERS_LIST" -eq 0 ]]; then
+        die "$(t drivers_dir_required)"
+    fi
+    if [[ ! "$VED_DRIVERDEX_MAX_CANDIDATES" =~ ^[0-9]+$ ]]; then
+        die "$(t drivers_driverdex_number_invalid 'max-candidates' "$VED_DRIVERDEX_MAX_CANDIDATES")"
+    fi
+    if [[ ! "$VED_DRIVERDEX_START" =~ ^[0-9]+$ ]]; then
+        die "$(t drivers_driverdex_number_invalid 'start' "$VED_DRIVERDEX_START")"
+    fi
+    if [[ -n "$VED_DRIVERDEX_END" && ! "$VED_DRIVERDEX_END" =~ ^[0-9]+$ ]]; then
+        die "$(t drivers_driverdex_number_invalid 'end' "$VED_DRIVERDEX_END")"
+    fi
+    if [[ -n "$VED_DRIVERDEX_END" ]] &&
+       ((VED_DRIVERDEX_END > 0 && VED_DRIVERDEX_END <= VED_DRIVERDEX_START)); then
+        die "$(t drivers_driverdex_range_invalid "$VED_DRIVERDEX_START" "$VED_DRIVERDEX_END")"
+    fi
 
     # The VM update mode still stages from the Windows partition through the
     # PowerShell backend; only the apply/reboot phase moves into QEMU/KVM.
@@ -1366,6 +1500,49 @@ ved_main() {
         fi
     fi
 
+    if [[ "$VED_BACKEND" == "drivers" && -t 0 ]]; then
+        if [[ "$VED_DRIVERS_LIST" -eq 0 && "$VED_DRIVERDEX_SEARCH_ONLY" -eq 0 ]]; then
+            if [[ -z "$VED_DISK" && -n "$VED_DRIVERS_PARTITION" ]]; then
+                VED_DISK="$(install_disk_parent "$VED_DRIVERS_PARTITION")"
+                run_args+=(--disk "$VED_DISK")
+            elif [[ -z "$VED_DISK" ]]; then
+                select_disk
+                run_args+=(--disk "$VED_DISK")
+            fi
+            if [[ -z "$VED_DRIVERS_PARTITION" ]]; then
+                select_drivers_partition
+                run_args+=(--drivers-partition "$VED_DRIVERS_PARTITION")
+            fi
+        fi
+        if [[ -n "$VED_DRIVERS_ACTION" ]]; then
+            run_args+=(--drivers-action "$VED_DRIVERS_ACTION")
+        fi
+        if [[ -n "$VED_DRIVERS_DRIVER_DIR" ]]; then
+            run_args+=(--driver-dir "$VED_DRIVERS_DRIVER_DIR")
+        fi
+        if [[ -n "$VED_DRIVERS_STORAGE" ]]; then
+            run_args+=(--drivers-storage "$VED_DRIVERS_STORAGE")
+        fi
+        if [[ -n "$VED_DRIVERDEX_REPORT" ]]; then
+            run_args+=(--driverdex-report "$VED_DRIVERDEX_REPORT")
+        fi
+        if [[ -n "$VED_DRIVERDEX_CACHE" ]]; then
+            run_args+=(--driverdex-cache "$VED_DRIVERDEX_CACHE")
+        fi
+        if [[ -n "$VED_DRIVERDEX_OUTPUT" ]]; then
+            run_args+=(--driverdex-output "$VED_DRIVERDEX_OUTPUT")
+        fi
+        run_args+=(--driverdex-max-candidates "$VED_DRIVERDEX_MAX_CANDIDATES")
+        run_args+=(--driverdex-start "$VED_DRIVERDEX_START")
+        [[ -z "$VED_DRIVERDEX_END" ]] ||
+            run_args+=(--driverdex-end "$VED_DRIVERDEX_END")
+        [[ "$VED_DRIVERDEX_REFRESH" -eq 0 ]] || run_args+=(--driverdex-refresh)
+        [[ "$VED_DRIVERDEX_SEARCH_ONLY" -eq 0 ]] ||
+            run_args+=(--driverdex-search-only)
+        [[ "$VED_DRIVERDEX_DOWNLOAD_ONLY" -eq 0 ]] ||
+            run_args+=(--driverdex-download-only)
+    fi
+
     if [[ "$VED_UPDATE_VM" -eq 1 && -z "$VED_DISK" &&
           -z "$VED_ROOT_PARTITION" ]]; then
         if [[ -t 0 ]]; then
@@ -1383,7 +1560,8 @@ ved_main() {
 
     if [[ "$VED_BACKEND" != "qemu" && "$VED_BACKEND" != "powershell" &&
           "$VED_BACKEND" != "install" && "$VED_BACKEND" != "install_config" &&
-          "$VED_BACKEND" != "snapshot" && "$VED_BACKEND" != "uefi" && -t 0 ]]; then
+          "$VED_BACKEND" != "snapshot" && "$VED_BACKEND" != "drivers" &&
+          "$VED_BACKEND" != "uefi" && -t 0 ]]; then
         select_session
         run_args+=(--session "$VED_SESSION")
         if [[ "$VED_SESSION" == "app" || "$VED_SESSION" == "desktop" ]]; then
@@ -1415,6 +1593,12 @@ ved_main() {
         return 0
     fi
 
+    # Listing driver reports is read-only and uses the invoking user's cache.
+    if [[ "$VED_BACKEND" == "drivers" && "$VED_DRIVERS_LIST" -eq 1 ]]; then
+        drivers_list_reports
+        return 0
+    fi
+
     ensure_root "${run_args[@]}"
 
     detect_platform
@@ -1432,6 +1616,8 @@ ved_main() {
         install) backend_install ;;
         install_config) backend_install_config ;;
         snapshot) backend_snapshot ;;
+        drivers) backend_drivers ;;
+        driverdex) drivers_driverdex ;;
         uefi) backend_uefi ;;
     esac
 }

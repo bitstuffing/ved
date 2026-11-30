@@ -35,6 +35,7 @@ deliberate exception), and asks for the administrator password only once.
   - [Boot files and first boot](#boot-files-and-first-boot)
   - [Limitations](#limitations)
 - [Windows partition snapshots](#windows-partition-snapshots)
+- [Windows driver audit and local driver staging](#windows-driver-audit-and-local-driver-staging)
 - [Managing UEFI boot entries](#managing-uefi-boot-entries)
 - [Interactive flow](#interactive-flow)
 - [USB devices (webcam, Bluetooth/AirPods, phones)](#usb-devices-webcam-bluetoothairpods-phones)
@@ -102,6 +103,9 @@ deliberate exception), and asks for the administrator password only once.
 - **Windows installation without virtualization**: selects a target disk and partition from a menu,
   reads an ISO/WIM (local or downloaded), lists the Windows editions with `wiminfo`, applies the
   chosen image with `wimapply` and creates the UEFI boot files with BCD-SYS. No QEMU/KVM is involved.
+- **Windows driver audit**: compares host hardware IDs with the offline Windows
+  DriverStore, writes a report and can stage local INF packages for installation
+  on the next Windows boot. No vendor scraping or automatic web download is done.
 - **Windows Utils**: partition detection, mount handling, GPO staging and update
   helpers live in one shared module used by the shell backend and both automatic
   update modes. The PowerShell backend only launches shells and dispatches updates.
@@ -137,6 +141,7 @@ dependencies are:
 | Windows installation (install backend) | `wimlib-imagex` / `wimapply` (`wimtools`, `wimlib-utils`, `wimlib`), `ntfs-3g`, `mkfs.ntfs`, `mkfs.vfat`, `efibootmgr` (to register the UEFI boot entry), `curl` or `wget` for downloads, `sgdisk` (optional, for `--prepare-disk`); BCD-SYS is downloaded automatically (or pass `--bcd-sys`) |
 | Existing Windows configuration (install-config backend) | `ntfs-3g`, `chntpw` (`chntpw`, `reged`, `sampasswd`) to edit the offline SAM and hives |
 | Windows snapshots (snapshot backend) | `ntfs-3g`, `tar`, `dd` (coreutils), `blockdev` (util-linux); `zstd` is optional for compressed archives/images |
+| Windows driver audit (drivers backend) | `ntfs-3g`, `findutils`, `reged` (from `chntpw`) for staging local drivers; `iconv` (UTF-16 INF) and `lspci`/`lsusb` (fallback hardware scan) are optional |
 | Automatic Windows Update (`--auto`) | `curl` or `wget`, `efibootmgr`, `systemctl`, `iconv`; a missing Windows Boot Manager entry is created from the selected disk's EFI partition |
 | Automatic Windows Update in a VM (`--auto-vm`) | `curl` or `wget`, `qemu-img`/`qemu-nbd`, QEMU/KVM, OVMF, `mkfs.vfat` and `iconv`; **no** `efibootmgr` and no host reboot |
 | NTFS access (powershell backend) | `ntfs-3g` (its `ntfs-3g.probe` gives the safest hibernation check) or kernel `ntfs3` support |
@@ -210,6 +215,7 @@ The tool will:
 | **Windows installation** | `-b install` (aliases: `install-windows`, `windows-install`, `wininstall`, `wintogo`) | Applies a Windows ISO/WIM to a partition of a selected disk with `wimlib` and creates UEFI boot files with BCD-SYS. Runs entirely in the terminal; **no QEMU/KVM is started**. |
 | **Existing Windows configuration** | `-b install-config` (aliases: `configure-install`, `config-install`, `windows-config`) | On an already installed Windows that has booted at least once, enables/promotes an existing SAM user and writes the OOBE-skip registry keys offline. |
 | **Windows partition snapshots** | `-b snapshot` (aliases: `snap`, `windows-snapshot`, `backup`, `restore`) | Backs up an existing Windows partition as a file archive (`files`) or a raw byte-for-byte image (`raw`), with listing and confirmed restore. No QEMU/KVM is started. |
+| **Windows drivers** | `-b drivers` (aliases: `windows-drivers`, `win-drivers`, `driver-audit`, `driver-scan`) | Scans host hardware, compares it with the offline DriverStore, writes a report and stages local INF packages for the next Windows boot. No QEMU/KVM is started. |
 | **UEFI boot entries** | `-b uefi` (aliases: `efi`, `efibootmgr`, `boot-manager`) | Lists UEFI boot entries and deletes stale ones with `efibootmgr`, including all detected Windows Boot Manager entries. |
 
 For a Windows guest started directly with `-b qemu`, VED checks only the
@@ -873,6 +879,54 @@ system partition is not part of the snapshot.
 Aliases: `snap`, `windows-snapshot`, `backup` and `restore`. `--restore NAME`
 and `--list-snapshots` automatically select this backend.
 
+## Windows driver audit and local driver staging
+
+The `drivers` backend (interactive option 10) audits a Windows installation
+without starting QEMU/KVM. It reads hardware IDs from Linux sysfs (`pci`, `usb`,
+`hid` and `acpi`), then parses every `*.inf` in
+`Windows/System32/DriverStore/FileRepository` of the selected Windows partition.
+If sysfs is unavailable, `lspci -nn` and `lsusb` are used as a fallback scan.
+The report marks each hardware ID as installed, covered by a local driver, or
+missing. Reports are stored in `~/.local/share/ved/windows/drivers` by default;
+use `--drivers-storage DIR` to change the directory and `--list-driver-reports`
+to list saved reports (this works without `sudo`). The audit mounts the Windows
+partition read-only or reuses an existing mount.
+
+> **Heuristic only.** Linux modalias IDs are compared with INF hardware IDs. This
+> is useful for finding likely gaps before a Windows boot, but it is not an
+> authoritative Device Manager report: INF matching is more complex than a text
+> comparison. Driver versions, signed catalogs and WindowsUpdate-supplied
+> drivers are not evaluated.
+
+With `--driver-dir DIR`, local INF packages can be staged for the next Windows
+boot. `ved` copies the whole directory to
+`Windows\VED\Drivers\<timestamp>` on the Windows partition and adds an elevated
+`SetupComplete.cmd` plus a `RunOnce` entry that runs
+`pnputil /add-driver ... /install` for the matching INFs. No forced reboot is
+issued. The target must be writable and cleanly shut down (Fast Startup and
+BitLocker are checked by the shared Windows mounter). Staging is only performed
+when explicitly requested; plain audits never write to Windows.
+
+```bash
+# Interactive: choose the action, partition and local driver directory
+sudo ./ved -b drivers
+
+# Scan hardware and write a report
+sudo ./ved -b drivers --drivers-action scan \
+  --target-partition /dev/nvme0n1p4
+
+# Stage local drivers for the next Windows boot
+sudo ./ved --install-drivers --driver-dir ~/Descargas/Drivers \
+  --target-partition /dev/nvme0n1p4
+
+# List reports without sudo
+./ved --list-driver-reports
+```
+
+Aliases: `windows-drivers`, `win-drivers`, `driver-audit` and `driver-scan`.
+`--install-drivers` and `--list-driver-reports` automatically select this
+backend.
+
 ## Managing UEFI boot entries
 
 The `install` backend normally replaces the old `Windows Boot Manager` NVRAM
@@ -1123,7 +1177,7 @@ keypresses, and you never need another terminal to manage the container.
 
 ```
 Common options:
-  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install, install-config, snapshot or uefi (default: qemu)
+  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install, install-config, snapshot, drivers or uefi (default: qemu)
   -L, --lang CODE       Language code: en, es (default: from the environment)
   -d, --disk DEVICE     Physical disk, for example /dev/nvme0n1
   -i, --image REF       Disk image file (QEMU) or OCI image reference (Docker)
@@ -1183,7 +1237,7 @@ Common options:
       --iso PATH|URL    Windows ISO path or direct download URL (install backend)
       --wim PATH        install.wim / install.esd path (install backend)
       --target-partition DEV
-                        Windows partition (install / install-config / snapshot backend)
+                        Windows partition (install / install-config / snapshot / drivers backend)
       --edition INDEX|NAME
                         Windows edition to apply (install backend)
       --install-user NAME
@@ -1213,6 +1267,16 @@ Common options:
                         Compress snapshots with zstd when available (default)
       --snapshot-no-compress
                         Store uncompressed tar/img files
+      --drivers-action ACTION
+                        drivers backend: scan, install or list
+      --driver-dir DIR  Directory with local Windows driver INF files
+      --drivers-storage DIR
+                        Driver report directory (default: ~/.local/share/ved/windows/drivers)
+      --drivers-partition DEV
+                        Windows partition for the drivers backend
+      --list-driver-reports
+                        List saved driver reports and exit
+      --install-drivers Stage drivers from --driver-dir (implies drivers backend)
       --boot-entry BootXXXX
                         Delete this UEFI boot entry (uefi backend; comma-separated list allowed)
       --delete-windows-entries

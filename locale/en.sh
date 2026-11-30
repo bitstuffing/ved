@@ -42,10 +42,11 @@ Backends:
   install               Apply a Windows image to a partition with wimlib (no VM)
   install-config        Enable an offline administrator and skip OOBE on an existing Windows install
   snapshot              Back up or restore a Windows partition (files or raw image)
+  drivers               Audit Windows drivers from Linux and stage local driver packages
   uefi                  Inspect and delete UEFI boot entries with efibootmgr
 
 Common options:
-  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install, install-config, snapshot or uefi (default: qemu)
+  -b, --backend NAME    qemu, chroot, nspawn, docker, powershell, install, install-config, snapshot, drivers or uefi (default: qemu)
   -L, --lang CODE       Language code: en, es (default: from the environment)
   -d, --disk DEVICE     Physical disk, for example /dev/nvme0n1
   -i, --image REF       Disk image file (QEMU) or OCI image reference (Docker)
@@ -82,7 +83,7 @@ Common options:
       --iso PATH|URL    Windows ISO path or direct download URL (install backend)
       --wim PATH        install.wim / install.esd path (install backend)
       --target-partition DEV
-                        Windows partition (install / install-config / snapshot backend)
+                        Windows partition (install / install-config / snapshot / drivers backend)
       --edition INDEX|NAME
                         Windows edition to apply (install backend)
       --install-user NAME
@@ -112,6 +113,16 @@ Common options:
                         Compress snapshots with zstd when available (default)
       --snapshot-no-compress
                         Store uncompressed tar/img files
+      --drivers-action ACTION
+                        drivers backend: scan, install or list
+      --driver-dir DIR  Directory with local Windows driver INF files
+      --drivers-storage DIR
+                        Driver report directory (default: ~/.local/share/ved/windows/drivers)
+      --drivers-partition DEV
+                        Windows partition for the drivers backend
+      --list-driver-reports
+                        List saved driver reports and exit
+      --install-drivers Stage drivers from --driver-dir (implies drivers backend)
       --boot-entry BootXXXX
                          Delete this UEFI boot entry (uefi backend; comma-separated list allowed)
       --delete-windows-entries
@@ -502,6 +513,7 @@ Other options:
     [backend_install]="Install Windows on a disk partition (wimlib, no VM)"
     [backend_install_config]="Configure an existing Windows install (offline admin / OOBE)"
     [backend_snapshot]="Back up or restore a Windows partition (files or raw image)"
+    [backend_drivers]="Audit Windows drivers and install local packages"
     [backend_uefi]="Inspect and delete UEFI boot entries (efibootmgr)"
     [install_select_disk]="Which disk do you want to install Windows on?"
     [install_disk_warning]="WARNING: the selected partition will be overwritten. Back up your data first."
@@ -675,6 +687,53 @@ Other options:
     [snapshot_target_label]="Windows partition: %s"
     [snapshot_name_label]="Snapshot: %s"
     [snapshot_storage_label]="Snapshot storage: %s"
+
+    # Windows driver audit and local driver staging
+    [drivers_action_title]="What should be done with the Windows drivers?"
+    [drivers_action_scan]="Scan hardware and write a report"
+    [drivers_action_install]="Stage local drivers for the next Windows boot"
+    [drivers_action_list]="List saved driver reports"
+    [drivers_action_prompt]="Option [1]: "
+    [drivers_partition_title]="Which Windows partition should be audited?"
+    [drivers_partition_prompt]="Select the Windows partition [1]: "
+    [drivers_dir_prompt]="Directory with Windows driver INF files: "
+    [drivers_action_required]="Pass --drivers-action scan|install|list, or run interactively."
+    [drivers_action_invalid]="Invalid drivers action: %s"
+    [drivers_partition_invalid]="Drivers partition is not a block device: %s"
+    [drivers_dir_required]="--install-drivers requires --driver-dir DIR."
+    [drivers_dir_invalid]="Driver directory not found: %s"
+    [drivers_dir_conflict]="The driver directory %s is inside the Windows partition; use a copy outside it."
+    [drivers_storage_failed]="Could not prepare the driver report storage: %s"
+    [drivers_driverstore_missing]="No offline DriverStore found under %s; every device will be reported as missing."
+    [drivers_list_title]="Driver reports stored in %s:"
+    [drivers_list_header]="  REPORT                             SIZE         CREATED"
+    [drivers_list_empty]="No driver reports found in %s."
+    [drivers_scanning]="Scanning hardware and the offline Windows DriverStore on %s..."
+    [drivers_report_title]="VED Windows driver report"
+    [drivers_report_created_at]="Created: %s"
+    [drivers_report_target]="Windows partition: %s"
+    [drivers_report_system]="System: %s"
+    [drivers_report_header]="  HARDWARE ID                             STATUS"
+    [drivers_report_status_installed]="INSTALLED"
+    [drivers_report_status_covered]="LOCAL DRIVER AVAILABLE"
+    [drivers_report_status_missing]="MISSING"
+    [drivers_report_summary]="Hardware IDs: %s; installed: %s; covered by local drivers: %s; missing: %s"
+    [drivers_report_local_dir]="Local driver directory: %s"
+    [drivers_report_created]="Driver report written to %s (%s missing of %s hardware IDs)."
+    [drivers_install_starting]="Preparing local drivers from %s..."
+    [drivers_install_prompt]="Stage %s matching driver package(s) from %s for the next Windows boot? [y/N]: "
+    [drivers_install_cancelled]="Driver staging cancelled."
+    [drivers_install_no_match]="No local INF file matches a missing hardware ID; nothing was staged."
+    [drivers_install_copy_failed]="Could not copy drivers to %s."
+    [drivers_install_script_failed]="Could not write the first-boot driver script: %s"
+    [drivers_install_done]="Drivers staged in %s. The next Windows boot will run %s through pnputil."
+    [drivers_reged_missing]="reged (package chntpw) is required to register the first-boot driver script."
+    [drivers_hive_missing]="Windows SYSTEM registry hive not found in %s."
+    [drivers_reg_failed]="Could not write the driver RunOnce registry file: %s"
+    [drivers_action_label]="Drivers action: %s"
+    [drivers_target_label]="Windows partition: %s"
+    [drivers_dir_label]="Local driver directory: %s"
+    [drivers_storage_label]="Driver report storage: %s"
 
     # UEFI boot entry manager
     [uefi_unavailable]="UEFI firmware is not available (/sys/firmware/efi is missing)."

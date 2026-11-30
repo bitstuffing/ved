@@ -42,10 +42,11 @@ Backends:
   install               Aplica una imagen de Windows a una partición con wimlib (sin VM)
   install-config        Habilita un administrador offline y omite OOBE en una instalación existente
   snapshot              Copia o restaura una partición Windows (archivos o imagen raw)
+  drivers               Audita drivers de Windows desde Linux y prepara paquetes locales
   uefi                  Examina y elimina entradas de arranque UEFI con efibootmgr
 
 Opciones comunes:
-  -b, --backend NOMBRE  qemu, chroot, nspawn, docker, powershell, install, install-config, snapshot o uefi (por defecto: qemu)
+  -b, --backend NOMBRE  qemu, chroot, nspawn, docker, powershell, install, install-config, snapshot, drivers o uefi (por defecto: qemu)
   -L, --lang CÓDIGO     Código de idioma: en, es (por defecto: el del entorno)
   -d, --disk DISPOSITIVO
                         Disco físico, por ejemplo /dev/nvme0n1
@@ -84,7 +85,7 @@ Opciones comunes:
       --iso RUTA|URL    Ruta del ISO de Windows o URL de descarga (backend install)
       --wim RUTA        Ruta de install.wim / install.esd (backend install)
       --target-partition DISP
-                        Partición de Windows (backend install / install-config / snapshot)
+                        Partición de Windows (backend install / install-config / snapshot / drivers)
       --edition ÍNDICE|NOMBRE
                         Edición de Windows a aplicar (backend install)
       --install-user NOMBRE
@@ -114,6 +115,16 @@ Opciones comunes:
                         Comprime con zstd si está disponible (por defecto)
       --snapshot-no-compress
                         Guarda archivos tar/img sin comprimir
+      --drivers-action ACCIÓN
+                         Backend drivers: scan, install o list
+      --driver-dir DIR  Directorio con archivos INF de drivers de Windows
+      --drivers-storage DIR
+                         Directorio de informes (por defecto: ~/.local/share/ved/windows/drivers)
+      --drivers-partition DISP
+                         Partición de Windows para el backend drivers
+      --list-driver-reports
+                         Lista los informes guardados y sale
+      --install-drivers Prepara drivers de --driver-dir (implica backend drivers)
       --boot-entry BootXXXX
                          Elimina esta entrada de arranque UEFI (backend uefi; se permiten varias separadas por comas)
       --delete-windows-entries
@@ -505,6 +516,7 @@ Otras opciones:
     [backend_install]="Instalar Windows en una partición (wimlib, sin VM)"
     [backend_install_config]="Configurar una instalación de Windows existente (admin offline / OOBE)"
     [backend_snapshot]="Copiar o restaurar una partición Windows (archivos o imagen raw)"
+    [backend_drivers]="Auditar drivers de Windows e instalar paquetes locales"
     [backend_uefi]="Examinar y eliminar entradas de arranque UEFI (efibootmgr)"
     [install_select_disk]="¿En qué disco quieres instalar Windows?"
     [install_disk_warning]="AVISO: la partición elegida será sobrescrita. Haz una copia de seguridad antes."
@@ -678,6 +690,53 @@ Otras opciones:
     [snapshot_target_label]="Partición Windows: %s"
     [snapshot_name_label]="Snapshot: %s"
     [snapshot_storage_label]="Almacenamiento: %s"
+
+    # Auditoría de drivers de Windows y preparación de paquetes locales
+    [drivers_action_title]="¿Qué se debe hacer con los drivers de Windows?"
+    [drivers_action_scan]="Escanear el hardware y crear un informe"
+    [drivers_action_install]="Preparar drivers locales para el próximo arranque de Windows"
+    [drivers_action_list]="Listar informes de drivers guardados"
+    [drivers_action_prompt]="Opción [1]: "
+    [drivers_partition_title]="¿Qué partición Windows se debe auditar?"
+    [drivers_partition_prompt]="Selecciona la partición de Windows [1]: "
+    [drivers_dir_prompt]="Directorio con archivos INF de drivers de Windows: "
+    [drivers_action_required]="Indica --drivers-action scan|install|list o ejecuta en modo interactivo."
+    [drivers_action_invalid]="Acción de drivers no válida: %s"
+    [drivers_partition_invalid]="La partición de drivers no es un dispositivo de bloque: %s"
+    [drivers_dir_required]="--install-drivers necesita --driver-dir DIR."
+    [drivers_dir_invalid]="No se encontró el directorio de drivers: %s"
+    [drivers_dir_conflict]="El directorio %s está dentro de la partición Windows; usa una copia fuera de ella."
+    [drivers_storage_failed]="No se pudo preparar el almacenamiento de informes: %s"
+    [drivers_driverstore_missing]="No se encontró un DriverStore offline en %s; todos los dispositivos se marcarán como ausentes."
+    [drivers_list_title]="Informes de drivers guardados en %s:"
+    [drivers_list_header]="  INFORME                            TAMAÑO       CREADO"
+    [drivers_list_empty]="No hay informes de drivers en %s."
+    [drivers_scanning]="Escaneando el hardware y el DriverStore offline de Windows en %s..."
+    [drivers_report_title]="Informe de drivers de Windows de VED"
+    [drivers_report_created_at]="Creado: %s"
+    [drivers_report_target]="Partición Windows: %s"
+    [drivers_report_system]="Sistema: %s"
+    [drivers_report_header]="  ID DE HARDWARE                          ESTADO"
+    [drivers_report_status_installed]="INSTALADO"
+    [drivers_report_status_covered]="DRIVER LOCAL DISPONIBLE"
+    [drivers_report_status_missing]="FALTA"
+    [drivers_report_summary]="IDs de hardware: %s; instalados: %s; cubiertos por drivers locales: %s; faltan: %s"
+    [drivers_report_local_dir]="Directorio de drivers locales: %s"
+    [drivers_report_created]="Informe escrito en %s (%s faltan de %s IDs de hardware)."
+    [drivers_install_starting]="Preparando drivers locales desde %s..."
+    [drivers_install_prompt]="¿Preparar %s paquete(s) de drivers coincidentes desde %s para el próximo arranque de Windows? [s/N]: "
+    [drivers_install_cancelled]="Preparación de drivers cancelada."
+    [drivers_install_no_match]="Ningún INF local coincide con un ID de hardware ausente; no se preparó nada."
+    [drivers_install_copy_failed]="No se pudieron copiar los drivers a %s."
+    [drivers_install_script_failed]="No se pudo escribir el script de drivers del primer arranque: %s"
+    [drivers_install_done]="Drivers preparados en %s. El próximo arranque de Windows ejecutará %s mediante pnputil."
+    [drivers_reged_missing]="Se necesita reged (paquete chntpw) para registrar el script de drivers del primer arranque."
+    [drivers_hive_missing]="No se encontró el hive del registro SYSTEM de Windows en %s."
+    [drivers_reg_failed]="No se pudo escribir el archivo .reg de RunOnce de drivers: %s"
+    [drivers_action_label]="Acción de drivers: %s"
+    [drivers_target_label]="Partición Windows: %s"
+    [drivers_dir_label]="Directorio de drivers locales: %s"
+    [drivers_storage_label]="Almacenamiento de informes: %s"
 
     # Gestor de entradas de arranque UEFI
     [uefi_unavailable]="El firmware UEFI no está disponible (falta /sys/firmware/efi)."

@@ -1023,7 +1023,25 @@ run_locale_messages() (
                     snapshot_restore_starting snapshot_restored snapshot_restore_failed \
                     snapshot_mode_mismatch snapshot_target_too_small snapshot_action_label \
                     snapshot_mode_label snapshot_target_label snapshot_name_label \
-                    snapshot_storage_label; do
+                    snapshot_storage_label backend_drivers drivers_action_title \
+                    drivers_action_scan drivers_action_install drivers_action_list \
+                    drivers_action_prompt drivers_partition_title \
+                    drivers_partition_prompt drivers_dir_prompt \
+                    drivers_action_required drivers_action_invalid \
+                    drivers_partition_invalid drivers_dir_required drivers_dir_invalid \
+                    drivers_dir_conflict drivers_storage_failed \
+                    drivers_driverstore_missing drivers_list_title drivers_list_header \
+                    drivers_list_empty drivers_scanning drivers_report_title \
+                    drivers_report_created_at drivers_report_target drivers_report_system \
+                    drivers_report_header drivers_report_status_installed \
+                    drivers_report_status_covered drivers_report_status_missing \
+                    drivers_report_summary drivers_report_local_dir drivers_report_created \
+                    drivers_install_starting drivers_install_prompt \
+                    drivers_install_cancelled drivers_install_no_match \
+                    drivers_install_copy_failed drivers_install_script_failed \
+                    drivers_install_done drivers_reged_missing drivers_hive_missing \
+                    drivers_reg_failed drivers_action_label drivers_target_label \
+                    drivers_dir_label drivers_storage_label; do
             [[ "$(t "$key")" != "$key" ]]
         done
     }
@@ -1926,6 +1944,126 @@ run_snapshot_helpers() (
     windows_existing_mountpoint() { printf ''; }
 )
 
+run_drivers_helpers() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    # shellcheck disable=SC2059
+    t() {
+        local fmt="$1"
+        shift
+        if [[ "$fmt" == *%* && $# -gt 0 ]]; then
+            printf "$fmt" "$@"
+        else
+            printf '%s' "$fmt"
+        fi
+    }
+    info() { :; }
+    warn() { :; }
+    die() { printf 'die: %s\n' "$*" >&2; exit 1; }
+    ask() { printf '%s' "$VED_TEST_ANSWER"; }
+    have() { return 1; }
+    install_reged_import() { printf 'reged: %s\n' "$*"; }
+    print_command() { printf '%s\n' "$*"; }
+
+    # shellcheck source=../lib/backends/drivers.sh
+    source "$PROJECT_ROOT/lib/backends/drivers.sh"
+
+    local parsed storage mount store localdir matched report
+    local -a matched_infs=()
+
+    parsed="$(drivers_parse_modalias \
+        'pci:v00008086d0000A3AFsv00001028sd00000A3Fbc03sc00i00')"
+    grep -Fq 'PCI\VEN_8086&DEV_A3AF' <<<"$parsed"
+    grep -Fq 'PCI\VEN_8086&DEV_A3AF&SUBSYS_0A3F1028' <<<"$parsed"
+    parsed="$(drivers_parse_modalias 'usb:v8086p1234d0100dc00dsc00dp00ic03isc00ip00in00')"
+    grep -Fq 'USB\VID_8086&PID_1234' <<<"$parsed"
+    parsed="$(drivers_parse_modalias 'hid:b0003g0001v000013B4p0000C123')"
+    grep -Fq 'HID\VID_13B4&PID_C123' <<<"$parsed"
+    parsed="$(drivers_parse_modalias 'acpi:PNP0C0D:')"
+    grep -Fq 'ACPI\PNP0C0D' <<<"$parsed"
+    [[ "$(drivers_base_id 'PCI\VEN_8086&DEV_A3AF&REV_00')" == \
+        'PCI\VEN_8086&DEV_A3AF' ]]
+
+    storage="$TMPDIR_TEST/driver-reports"
+    mount="$TMPDIR_TEST/driver-mount"
+    store="$mount/Windows/System32/DriverStore/FileRepository/oem1.inf"
+    localdir="$TMPDIR_TEST/driver-local"
+    mkdir -p "$storage" "$(dirname "$store")" "$localdir"
+
+    cat >"$store" <<'INF'
+[Models]
+"Intel" = Install, PCI\VEN_8086&DEV_A3AF&REV_00
+; PCI\VEN_FFFF&DEV_0001 is only a comment
+INF
+    cat >"$localdir/usb.inf" <<'INF'
+[Models]
+"USB" = Install, USB\VID_8086&PID_1234
+INF
+    if command -v iconv >/dev/null 2>&1; then
+        printf '[Models]\n"Serial" = Install, USB\\VID_0403&PID_6001\n' |
+            iconv -f UTF-8 -t UTF-16LE >"$localdir/utf16.inf"
+        grep -Fq 'USB\VID_0403&PID_6001' <<<"$(drivers_collect_ids "$localdir")" ||
+            return 1
+    fi
+
+    # Real sysfs bus entries are symlinks; make sure find follows them and
+    # reaches modalias files inside each device directory.
+    local sysroot="$TMPDIR_TEST/drivers-sysfs"
+    mkdir -p "$sysroot/bus/pci/devices" "$sysroot/bus/usb/devices" \
+        "$sysroot/devices/pci00/0000:00:02.0" \
+        "$sysroot/devices/usb00/1-1:1.0"
+    printf 'pci:v00008086d0000A3AFsv00001028sd00000A3Fbc03sc00i00\n' \
+        >"$sysroot/devices/pci00/0000:00:02.0/modalias"
+    printf 'usb:v8086p1234d0100dc00dsc00dp00ic03isc00ip00in00\n' \
+        >"$sysroot/devices/usb00/1-1:1.0/modalias"
+    ln -s "$sysroot/devices/pci00/0000:00:02.0" \
+        "$sysroot/bus/pci/devices/0000:00:02.0"
+    ln -s "$sysroot/devices/usb00/1-1:1.0" \
+        "$sysroot/bus/usb/devices/1-1:1.0"
+    VED_DRIVERS_SYSFS="$sysroot"
+    ids="$(drivers_scan_hardware)"
+    grep -Fq 'PCI\VEN_8086&DEV_A3AF' <<<"$ids" || return 1
+    grep -Fq 'USB\VID_8086&PID_1234' <<<"$ids" || return 1
+
+    drivers_scan_hardware() {
+        printf '%s\n' \
+            'PCI\VEN_8086&DEV_A3AF' \
+            'PCI\VEN_8086&DEV_A3AF&REV_00' \
+            'USB\VID_8086&PID_1234' \
+            'ACPI\PNP0C0D'
+    }
+
+    VED_DRIVERS_STORAGE="$storage"
+    VED_DRIVERS_STORAGE_DIR="$storage"
+    VED_DRIVERS_PARTITION="/dev/sdb3"
+    VED_DRIVERS_DRIVER_DIR="$localdir"
+    drivers_build_inventory "$mount" "$localdir"
+
+    [[ "${#VED_DRIVERS_BASE_IDS[@]}" -eq 3 ]]
+    drivers_base_installed 'PCI\VEN_8086&DEV_A3AF' || return 1
+    drivers_base_local 'USB\VID_8086&PID_1234' || return 1
+    if drivers_base_installed 'ACPI\PNP0C0D'; then
+        return 1
+    fi
+
+    mapfile -t matched_infs < <(drivers_matching_infs "$localdir")
+    [[ "${#matched_infs[@]}" -eq 1 ]]
+
+    drivers_write_report "$mount"
+    report="$VED_DRIVERS_REPORT"
+    [[ -f "$report" ]]
+    grep -Fq 'ACPI\PNP0C0D' "$report"
+    grep -Fq 'MISSING' "$report"
+    drivers_list_reports || return 1
+
+    drivers_write_firstboot_script "$mount" "testid"
+    matched="$mount/Windows/Setup/Scripts/ved-drivers.cmd"
+    grep -Fq 'pnputil /add-driver "%%I" /install' "$matched"
+    grep -Fq 'call "%~dp0ved-drivers.cmd"' \
+        "$mount/Windows/Setup/Scripts/SetupComplete.cmd"
+)
+
 run_uefi_backend_helpers() (
     set -e
     # shellcheck source=../lib/core.sh
@@ -2490,6 +2628,20 @@ run_ved snapshot_invalid_action 1 'Invalid snapshot action' --backend snapshot -
 run_ved snapshot_invalid_mode 1 'Invalid snapshot mode' --backend snapshot --snapshot-mode bogus --version
 run_ved help_snapshot 0 'Back up or restore a Windows partition' --help
 run_ved help_snapshot_storage 0 '--snapshot-storage DIR' --help
+run_ved drivers_backend_alias 0 'ved 2.1.0' --backend drivers --version
+run_ved drivers_backend_alias_scan 0 'ved 2.1.0' --backend driver-scan --version
+run_ved drivers_options_accepted 0 'ved 2.1.0' --drivers-action scan \
+    --driver-dir /tmp/drivers --drivers-storage /tmp/driver-reports \
+    --drivers-partition /dev/sdb3 --version
+run_ved drivers_install_option 0 'ved 2.1.0' --install-drivers \
+    --driver-dir /tmp/drivers --version
+run_ved drivers_install_requires_dir 1 '--install-drivers requires' \
+    --install-drivers --version
+run_ved drivers_invalid_action 1 'Invalid drivers action' --backend drivers \
+    --drivers-action bogus --version
+run_ved drivers_list_option 0 'ved 2.1.0' --list-driver-reports --version
+run_ved help_drivers 0 'Audit Windows drivers' --help
+run_ved help_driver_dir 0 '--driver-dir DIR' --help
 run_ved uefi_backend_alias 0 'ved 2.1.0' --backend efibootmgr --version
 run_ved uefi_backend_alias_boot_manager 0 'ved 2.1.0' --backend boot-manager --version
 run_ved uefi_options_accepted 0 'ved 2.1.0' --backend uefi --boot-entry boot0002 \
@@ -2519,6 +2671,7 @@ run_case 'shell manual update menu' run_shell_manual_menu
 run_case 'install backend helpers' run_install_helpers
 run_case 'install-config offline account' run_install_config
 run_case 'snapshot backend helpers' run_snapshot_helpers
+run_case 'drivers backend helpers' run_drivers_helpers
 run_case 'UEFI boot entry helpers' run_uefi_backend_helpers
 run_case 'install mount checks' run_install_mount_checks
 run_case 'EFI mount reuse' run_efi_mount_reuse

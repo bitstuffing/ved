@@ -11,6 +11,7 @@ RUN apt-get update \
       shellcheck \
       tar \
       util-linux \
+      jq \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace

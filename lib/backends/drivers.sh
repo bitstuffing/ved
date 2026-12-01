@@ -27,6 +27,9 @@ declare -ga VED_DRIVERS_HARDWARE_IDS=()
 declare -ga VED_DRIVERS_BASE_IDS=()
 declare -gA VED_DRIVERS_INSTALLED_IDS=()
 declare -gA VED_DRIVERS_LOCAL_IDS=()
+VED_DRIVERS_STAGED_PATH=""
+VED_DRIVERDEX_EXTRACT_DIR=""
+VED_DRIVERDEX_ALL_FILE=""
 
 drivers_storage_dir() {
     local user_home="${HOME:-/root}"
@@ -46,7 +49,8 @@ drivers_prepare_storage() {
 }
 
 drivers_report_files() {
-    find "$VED_DRIVERS_STORAGE_DIR" -maxdepth 1 -name '*.txt' -type f \
+    # DriverDex results also live here; only audit reports are valid inputs.
+    find "$VED_DRIVERS_STORAGE_DIR" -maxdepth 1 -name '*-drivers*.txt' -type f \
         -printf '%f\n' 2>/dev/null | sort -r || true
 }
 
@@ -525,6 +529,7 @@ drivers_stage_directory() {
     local stage script dir_real mount_real
     local -a infs=()
 
+    VED_DRIVERS_STAGED_PATH=""
     dir_real="$(readlink -f -- "$source")"
     mount_real="$(readlink -f -- "$mount")"
     if [[ "$dir_real" == "$mount_real" || "$dir_real" == "$mount_real/"* ]]; then
@@ -556,11 +561,11 @@ drivers_stage_directory() {
 
     sync
     info "$(t drivers_install_done "$stage" "$script")"
-    printf '%s' "$stage"
+    VED_DRIVERS_STAGED_PATH="$stage"
 }
 
 drivers_install() {
-    local mount id stage
+    local mount id
 
     drivers_assert_partition
     drivers_assert_driver_dir
@@ -583,12 +588,11 @@ drivers_install() {
     id="$(drivers_generate_report_id)"
     drivers_mount_partition 1
     mount="$VED_DRIVERS_MOUNT"
-    windows_volume_writable "$mount" ||
-        die "$(t install_target_readonly "$mount")"
 
-    stage="$(drivers_stage_directory "$VED_DRIVERS_DRIVER_DIR" "$mount" "$id" 1)" ||
+    drivers_stage_directory "$VED_DRIVERS_DRIVER_DIR" "$mount" "$id" 1 ||
         return 0
-    [[ -n "$stage" ]] || return 0
+    [[ -n "$VED_DRIVERS_STAGED_PATH" ]] || return 0
+    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -653,17 +657,28 @@ drivers_require_driverdex_deps() {
 
 drivers_http_fetch() {
     local url="$1" destination="$2" temporary
+    local -a curl_args=() wget_args=()
 
     temporary="$destination.part"
     mkdir -p "$(dirname -- "$destination")" ||
         die "$(t drivers_storage_failed "$destination")"
 
     if have curl; then
-        curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 \
-            -A "$DRIVERDEX_USER_AGENT" -o "$temporary" "$url" || return 1
+        curl_args=(-fL --retry 3 --connect-timeout 30 --max-time 900
+            -A "$DRIVERDEX_USER_AGENT" -o "$temporary")
+        if [[ -t 2 ]]; then
+            curl_args+=(--progress-bar)
+        else
+            curl_args+=(-sS)
+        fi
+        curl "${curl_args[@]}" "$url" || return 1
     elif have wget; then
-        wget -q -O "$temporary" --timeout=120 --tries=3 \
-            --user-agent="$DRIVERDEX_USER_AGENT" "$url" || return 1
+        wget_args=(-q -O "$temporary" --timeout=120 --tries=3
+            --user-agent="$DRIVERDEX_USER_AGENT")
+        if [[ -t 2 ]]; then
+            wget_args+=(--show-progress)
+        fi
+        wget "${wget_args[@]}" "$url" || return 1
     else
         return 1
     fi
@@ -686,12 +701,15 @@ drivers_json_fetch() {
 
 drivers_driverdex_load_shards() {
     local cache index_file all_file filename url destination
+    local i driver_count total
     local -a shards=() manifests=()
 
+    VED_DRIVERDEX_ALL_FILE=""
     cache="$(drivers_driverdex_cache_dir)"
     mkdir -p "$cache" || die "$(t drivers_storage_failed "$cache")"
     index_file="$cache/drivedex_index.json"
 
+    info "$(t drivers_driverdex_loading_index)"
     drivers_json_fetch "$DRIVERDEX_INDEX_URL" "$index_file" \
         "$VED_DRIVERDEX_REFRESH" || die "$(t drivers_driverdex_index_failed)"
     mapfile -t shards < <(jq -r \
@@ -700,10 +718,20 @@ drivers_driverdex_load_shards() {
     ((${#shards[@]} > 0)) ||
         die "$(t drivers_driverdex_index_failed)"
 
-    for filename in "${shards[@]}"; do
+    total="${#shards[@]}"
+    for i in "${!shards[@]}"; do
+        filename="${shards[$i]}"
         [[ -n "$filename" ]] || continue
         url="$DRIVERDEX_MANIFEST_BASE$(drivers_url_encode_path "$filename")"
         destination="$cache/$filename"
+        if [[ "$VED_DRIVERDEX_REFRESH" -eq 0 && -f "$destination" ]] &&
+            jq empty "$destination" >/dev/null 2>&1; then
+            info "$(t drivers_driverdex_manifest_cached \
+                "$((i + 1))" "$total" "$filename")"
+        else
+            info "$(t drivers_driverdex_manifest_download \
+                "$((i + 1))" "$total" "$filename")"
+        fi
         if drivers_json_fetch "$url" "$destination" \
             "$VED_DRIVERDEX_REFRESH"; then
             manifests+=("$destination")
@@ -714,13 +742,136 @@ drivers_driverdex_load_shards() {
     ((${#manifests[@]} > 0)) ||
         die "$(t drivers_driverdex_index_failed)"
 
+    info "$(t drivers_driverdex_preparing_index)"
     all_file="$cache/all-drivers.json"
     jq -s '[.[] | .drivers[]? | select(.enabled != false)]' \
         "${manifests[@]}" >"$all_file.part" ||
         die "$(t drivers_driverdex_index_failed)"
     mv -f "$all_file.part" "$all_file" ||
         die "$(t drivers_driverdex_index_failed)"
-    printf '%s' "$all_file"
+    driver_count="$(jq 'length' "$all_file" 2>/dev/null || printf '?')"
+    info "$(t drivers_driverdex_index_ready "$driver_count")"
+    VED_DRIVERDEX_ALL_FILE="$all_file"
+}
+
+# Match a catalog stream against the missing hardware IDs. The catalog is
+# emitted by jq as one metadata line per driver followed by its normalized
+# hardware and compatible IDs. Indexing target prefixes in awk avoids the
+# expensive 22k-driver x 84-target cross product that jq cannot handle well.
+drivers_driverdex_match_catalog() {
+    local targets_file="$1" progress_format="$2"
+
+    awk -F '\t' -v targets_file="$targets_file" \
+        -v progress_format="$progress_format" '
+        BEGIN {
+            FS = "\t"
+            OFS = "\t"
+            candidate_count = 0
+            seen = 0
+            total = 0
+            while ((getline line < targets_file) > 0) {
+                sub(/\r$/, "", line)
+                if (line == "") continue
+                sub(/[[:space:]]+$/, "", line)
+                gsub("/", "\\", line)
+                line = toupper(line)
+                if (line in target_exact) continue
+                target_exact[line] = 1
+
+                part_count = split(line, parts, "&")
+                prefix = parts[1]
+                for (i = 2; i <= part_count; i++) {
+                    if (prefix in target_ancestor) {
+                        target_ancestor[prefix] = \
+                            target_ancestor[prefix] SUBSEP line
+                    } else {
+                        target_ancestor[prefix] = line
+                    }
+                    prefix = prefix "&" parts[i]
+                }
+            }
+            close(targets_file)
+            current_index = ""
+        }
+
+        function add_score(target, score) {
+            if (!(target in best) || score > best[target])
+                best[target] = score
+        }
+
+        function note_id(id, kind,    n, parts, i, prefix, list, count, j) {
+            gsub("/", "\\", id)
+            id = toupper(id)
+            if (kind == "H") {
+                if (id in target_exact) add_score(id, 100)
+                n = split(id, parts, "&")
+                prefix = parts[1]
+                for (i = 2; i <= n; i++) {
+                    if (prefix in target_exact) add_score(prefix, 80)
+                    prefix = prefix "&" parts[i]
+                }
+                if (id in target_ancestor) {
+                    count = split(target_ancestor[id], list, SUBSEP)
+                    for (j = 1; j <= count; j++) add_score(list[j], 75)
+                }
+            } else {
+                if (id in target_exact) add_score(id, 90)
+                n = split(id, parts, "&")
+                prefix = parts[1]
+                for (i = 2; i <= n; i++) {
+                    if (prefix in target_exact) add_score(prefix, 70)
+                    prefix = prefix "&" parts[i]
+                }
+                if (id in target_ancestor) {
+                    count = split(target_ancestor[id], list, SUBSEP)
+                    for (j = 1; j <= count; j++) add_score(list[j], 65)
+                }
+            }
+        }
+
+        function flush_driver(    target) {
+            if (current_index == "") return
+            for (target in best) {
+                print target, best[target], current_version, \
+                    current_driver, current_pack, current_provider, \
+                    current_json
+                candidate_count++
+                delete best[target]
+            }
+        }
+
+        $1 == "T" {
+            total = $2 + 0
+            step = int(total / 10)
+            if (step < 1) step = 1
+            next
+        }
+
+        $1 == "M" {
+            flush_driver()
+            seen++
+            if (total > 0 && (seen % step == 0 || seen == total)) {
+                printf progress_format "\n", seen, total, candidate_count \
+                    > "/dev/stderr"
+            }
+            current_index = $2
+            current_version = $3
+            current_driver = $4
+            current_pack = $5
+            current_provider = $6
+            current_json = $7
+            next
+        }
+
+        $1 == "I" {
+            note_id($4, $3)
+            next
+        }
+
+        END {
+            flush_driver()
+        }
+    '
 }
 
 drivers_default_report() {
@@ -746,31 +897,26 @@ drivers_driverdex_missing_ids() {
 drivers_driverdex_prepare_candidates() {
     local all_file="$1" ids_file="$2" destination="$3"
 
-    jq -c --slurpfile hwids "$ids_file" '
+    jq -r '
         def flat: gsub("[\t\n\r]"; " ");
-        def norm: gsub("/"; "\\") | ascii_upcase;
-        def score($t):
-            (.hwids // [] | map(norm)) as $h |
-            (.compatible_ids // [] | map(norm)) as $c |
-            if ($h | index($t)) != null then 100
-            elif ($c | index($t)) != null then 90
-            elif any($h[]; . as $x | $x | startswith($t + "&")) then 80
-            elif any($h[]; . as $x | $t | startswith($x + "&")) then 75
-            elif any($c[]; . as $x | $x | startswith($t + "&")) then 70
-            elif any($c[]; . as $x | $t | startswith($x + "&")) then 65
-            else 0 end;
-        .[]? as $d |
-        $hwids[0][] as $h |
-        score($h) as $s |
-        select($s > 0) |
-        [ $h,
-          ($s | tostring),
-          ($d.version // "" | flat),
-          ($d.id // "" | flat),
-          ($d.pack // "" | flat),
-          ($d.provider // "" | flat),
-          ($d | tojson) ] | join("\t")
+        . as $drivers |
+        (["T", ($drivers | length | tostring)] | join("\t")),
+        ($drivers | to_entries[] |
+            .key as $idx |
+            .value as $d |
+            ($d.hwids // []) as $h |
+            ($d.compatible_ids // []) as $c |
+            (["M", ($idx | tostring),
+              ($d.version // "" | flat),
+              ($d.id // "" | flat),
+              ($d.pack // "" | flat),
+              ($d.provider // "" | flat),
+              ($d | tojson)] | join("\t")),
+            ($h[] | ["I", ($idx | tostring), "H", .] | join("\t")),
+            ($c[] | ["I", ($idx | tostring), "C", .] | join("\t")))
     ' "$all_file" 2>/dev/null |
+        drivers_driverdex_match_catalog \
+            "$ids_file" "$(t drivers_driverdex_search_progress)" |
         LC_ALL=C sort -t $'\t' -k1,1 -k2,2nr -k3,3 |
         awk -F'\t' -v max="$VED_DRIVERDEX_MAX_CANDIDATES" \
             'BEGIN { OFS="\t" }
@@ -823,6 +969,7 @@ drivers_driverdex_download_part() {
         return 0
     fi
 
+    info "$(t drivers_driverdex_part_downloading "$(basename -- "$destination")")"
     if ! drivers_http_fetch "$url" "$destination"; then
         rm -f -- "$temporary"
         return 1
@@ -855,6 +1002,7 @@ drivers_driverdex_extract() {
     local part_num filename url expected_hash expected_size destination
     local -a part_files=()
 
+    VED_DRIVERDEX_EXTRACT_DIR=""
     driver_id="$(jq -r '.id // "unknown"' <<<"$driver_json")"
     pack="$(jq -r '.pack // "unknown"' <<<"$driver_json")"
     base="$output_dir/$(drivers_safe_name "$hardware_id")/$(drivers_safe_name "$driver_id")"
@@ -883,17 +1031,17 @@ drivers_driverdex_extract() {
         return 1
     fi
 
-    printf '%s' "$extract_dir"
+    VED_DRIVERDEX_EXTRACT_DIR="$extract_dir"
 }
 
 drivers_driverdex_write_results() {
     local results="$1" success_file="$2" ids_file="$3" candidates="$4"
-    local report="$5" search_only="$6"
+    local report="$5" mode="$6" mode_label
 
     {
         printf 'source: DriverDex\n'
         printf 'report: %s\n' "$report"
-        if [[ "$search_only" -eq 1 ]]; then
+        if [[ "$mode" == "search" ]]; then
             printf 'mode: search-only\n'
             printf 'HARDWARE_ID\tSTATUS\tSCORE\tDRIVER_ID\tPACK\tPROVIDER\tVERSION\n'
             awk -F'\t' -v max=5 'BEGIN { OFS="\t" }
@@ -902,15 +1050,22 @@ drivers_driverdex_write_results() {
                     print $1, "SEARCH", $2, $4, $5, $6, $3
                     count++
                 }' "$candidates"
-            awk -F'\t' 'FILENAME == ARGV[1] { ok[$1]=1; next }
+            awk -F'\t' -v ok_file="$candidates" '
+                FILENAME == ok_file { ok[$1]=1; next }
                 !($0 in ok) {
                     print $0, "NO_CANDIDATE", "", "", "", "", ""
                 }' OFS='\t' "$candidates" "$ids_file"
         else
-            printf 'mode: download-and-stage\n'
+            if [[ "$mode" == "download" ]]; then
+                mode_label="download-only"
+            else
+                mode_label="download-and-stage"
+            fi
+            printf 'mode: %s\n' "$mode_label"
             printf 'HARDWARE_ID\tSTATUS\tSCORE\tDRIVER_ID\tPACK\tPROVIDER\tVERSION\tSTAGED_IN\n'
             awk -F'\t' 'BEGIN { OFS="\t" } { print }' "$success_file"
-            awk -F'\t' 'FILENAME == ARGV[1] { ok[$1]=1; next }
+            awk -F'\t' -v ok_file="$success_file" '
+                FILENAME == ok_file { ok[$1]=1; next }
                 !($0 in ok) {
                     print $0, "NO_DOWNLOAD", "", "", "", "", "", ""
                 }' OFS='\t' "$success_file" "$ids_file"
@@ -931,19 +1086,44 @@ drivers_confirm_download() {
 
 drivers_driverdex_run() {
     local report ids_raw ids_file candidates all_file success_file results
-    local cache output mount stage_id first last
+    local output mount stage_id first last report_count
     local hwid score version driver_id pack provider json extract_dir stage
     local current="" success=0 count
-    local -A attempted=()
 
-    drivers_require_driverdex_deps
+    if [[ "$VED_DRY_RUN" -eq 1 ]]; then
+        info "$(t dry_run)"
+        print_command curl -fsSL "$DRIVERDEX_INDEX_URL" \
+            -o "$(drivers_driverdex_cache_dir)/drivedex_index.json"
+        print_command jq -r '.manifest_shards[]?.filename' \
+            "$(drivers_driverdex_cache_dir)/drivedex_index.json"
+        print_command curl -fsSL "<manifest-url>" \
+            -o "$(drivers_driverdex_cache_dir)/<manifest>.json"
+        if [[ "$VED_DRIVERDEX_SEARCH_ONLY" -eq 1 ]]; then
+            return 0
+        fi
+        print_command sha256sum "<downloaded-part>"
+        print_command 7z x -y -o"<output>/extracted" "<driver-archive>"
+        if [[ "$VED_DRIVERDEX_DOWNLOAD_ONLY" -eq 0 ]]; then
+            print_command mount -o rw "$VED_DRIVERS_PARTITION" \
+                "$VED_RUN_DIR/windows-drivers"
+            print_command reged -C -I \
+                "$VED_RUN_DIR/windows-drivers/Windows/System32/config/SYSTEM" \
+                'HKEY_LOCAL_MACHINE\SOFTWARE' "$VED_RUN_DIR/drivers-runonce.reg"
+        fi
+        return 0
+    fi
+
     drivers_prepare_storage
     report="${VED_DRIVERDEX_REPORT:-$(drivers_default_report)}"
     info "$(t drivers_driverdex_starting "$report")"
 
+    drivers_require_driverdex_deps
     ids_raw="$VED_RUN_DIR/driverdex-ids.txt"
     ids_file="$VED_RUN_DIR/driverdex-ids-range.txt"
     drivers_driverdex_missing_ids "$report" "$ids_raw"
+    report_count="$(wc -l <"$ids_raw")"
+    report_count="${report_count//[[:space:]]/}"
+    info "$(t drivers_driverdex_report_ids "$report_count")"
     first=$((VED_DRIVERDEX_START + 1))
     if [[ -n "$VED_DRIVERDEX_END" ]]; then
         last="$VED_DRIVERDEX_END"
@@ -953,8 +1133,11 @@ drivers_driverdex_run() {
     fi
     [[ -s "$ids_file" ]] || die "$(t drivers_driverdex_report_empty "$report")"
 
-    all_file="$(drivers_driverdex_load_shards)"
+    drivers_driverdex_load_shards
+    all_file="$VED_DRIVERDEX_ALL_FILE"
     candidates="$VED_RUN_DIR/driverdex-candidates.tsv"
+    info "$(t drivers_driverdex_searching "$(wc -l <"$ids_file")")"
+    info "$(t drivers_driverdex_indexing)"
     drivers_driverdex_prepare_candidates "$all_file" "$ids_file" "$candidates"
     results="${VED_DRIVERS_STORAGE_DIR:-$(drivers_storage_dir)}/driverdex-results.txt"
     success_file="$VED_RUN_DIR/driverdex-success.tsv"
@@ -962,8 +1145,16 @@ drivers_driverdex_run() {
 
     if [[ ! -s "$candidates" ]]; then
         info "$(t drivers_driverdex_no_candidates)"
-        drivers_driverdex_write_results "$results" "$success_file" "$ids_file" \
-            "$candidates" "$report" "$VED_DRIVERDEX_SEARCH_ONLY"
+        if [[ "$VED_DRIVERDEX_SEARCH_ONLY" -eq 1 ]]; then
+            drivers_driverdex_write_results "$results" "$success_file" \
+                "$ids_file" "$candidates" "$report" "search"
+        elif [[ "$VED_DRIVERDEX_DOWNLOAD_ONLY" -eq 1 ]]; then
+            drivers_driverdex_write_results "$results" "$success_file" \
+                "$ids_file" "$candidates" "$report" "download"
+        else
+            drivers_driverdex_write_results "$results" "$success_file" \
+                "$ids_file" "$candidates" "$report" "stage"
+        fi
         return 0
     fi
 
@@ -972,7 +1163,7 @@ drivers_driverdex_run() {
 
     if [[ "$VED_DRIVERDEX_SEARCH_ONLY" -eq 1 ]]; then
         drivers_driverdex_write_results "$results" "$success_file" "$ids_file" \
-            "$candidates" "$report" 1
+            "$candidates" "$report" "search"
         info "$(t drivers_driverdex_results "$results")"
         return 0
     fi
@@ -982,6 +1173,7 @@ drivers_driverdex_run() {
         return 0
     }
 
+    info "$(t drivers_driverdex_downloading)"
     output="$(drivers_driverdex_output_dir)"
     mkdir -p "$output" || die "$(t drivers_storage_failed "$output")"
 
@@ -989,7 +1181,7 @@ drivers_driverdex_run() {
         drivers_assert_partition
         drivers_mount_partition 1
         mount="$VED_DRIVERS_MOUNT"
-        windows_volume_writable "$mount" ||
+        windows_volume_writable "$VED_DRIVERS_PARTITION" "$mount" ||
             die "$(t install_target_readonly "$mount")"
         stage_id="$(drivers_generate_report_id)"
     else
@@ -1006,14 +1198,15 @@ drivers_driverdex_run() {
         [[ "$success" -eq 0 ]] || continue
 
         info "$(t drivers_driverdex_trying "$hwid" "$pack" "$score")"
-        extract_dir="$(drivers_driverdex_extract "$json" "$hwid" "$output")" ||
-            continue
+        drivers_driverdex_extract "$json" "$hwid" "$output" || continue
+        extract_dir="$VED_DRIVERDEX_EXTRACT_DIR"
 
         if [[ "$VED_DRIVERDEX_DOWNLOAD_ONLY" -eq 1 ]]; then
             stage="$extract_dir"
         else
-            stage="$(drivers_stage_directory "$extract_dir" "$mount" "$stage_id" 0)" ||
+            drivers_stage_directory "$extract_dir" "$mount" "$stage_id" 0 ||
                 continue
+            stage="$VED_DRIVERS_STAGED_PATH"
         fi
 
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
@@ -1023,8 +1216,13 @@ drivers_driverdex_run() {
         info "$(t drivers_driverdex_success "$hwid" "$pack")"
     done <"$candidates"
 
-    drivers_driverdex_write_results "$results" "$success_file" "$ids_file" \
-        "$candidates" "$report" 0
+    if [[ "$VED_DRIVERDEX_DOWNLOAD_ONLY" -eq 1 ]]; then
+        drivers_driverdex_write_results "$results" "$success_file" \
+            "$ids_file" "$candidates" "$report" "download"
+    else
+        drivers_driverdex_write_results "$results" "$success_file" \
+            "$ids_file" "$candidates" "$report" "stage"
+    fi
     count="$(wc -l <"$success_file")"
     count="${count//[[:space:]]/}"
     info "$(t drivers_driverdex_summary "$count" "$results")"

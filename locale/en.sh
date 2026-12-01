@@ -42,7 +42,7 @@ Backends:
   install               Apply a Windows image to a partition with wimlib (no VM)
   install-config        Enable an offline administrator and skip OOBE on an existing Windows install
   snapshot              Back up or restore a Windows partition (files or raw image)
-  drivers               Audit Windows drivers from Linux and stage local driver packages
+  drivers               Audit Windows drivers and stage local or verified DriverDex packages
   uefi                  Inspect and delete UEFI boot entries with efibootmgr
 
 Common options:
@@ -114,7 +114,7 @@ Common options:
       --snapshot-no-compress
                         Store uncompressed tar/img files
       --drivers-action ACTION
-                        drivers backend: scan, install or list
+                        drivers backend: scan, install, list or download
       --driver-dir DIR  Directory with local Windows driver INF files
       --drivers-storage DIR
                         Driver report directory (default: ~/.local/share/ved/windows/drivers)
@@ -123,6 +123,27 @@ Common options:
       --list-driver-reports
                         List saved driver reports and exit
       --install-drivers Stage drivers from --driver-dir (implies drivers backend)
+      --driverdex       Download missing drivers from DriverDex and stage them
+                        (aliases: --download-drivers, --driverdex-download)
+      --search-drivers  Search DriverDex and show candidates without downloading
+                        (alias: --driverdex-search)
+      --driverdex-search-only
+                        With --driverdex, search and report only; never download packages
+      --driverdex-report FILE
+                        Driver report to read (default: newest report)
+      --driverdex-cache DIR
+                        DriverDex index/manifest cache (default: ~/.cache/ved/driverdex)
+      --driverdex-output DIR
+                        Downloaded/extracted driver directory
+      --driverdex-max-candidates N
+                        Packages to try per hardware ID (0 = all, default: 10)
+      --driverdex-start N
+                        Zero-based index of the first hardware ID to process
+      --driverdex-end N  One-based index of the last hardware ID to process
+      --driverdex-refresh
+                        Refresh the DriverDex index and manifests
+      --driverdex-download-only
+                        Download and extract packages without staging them
       --boot-entry BootXXXX
                          Delete this UEFI boot entry (uefi backend; comma-separated list allowed)
       --delete-windows-entries
@@ -513,7 +534,7 @@ Other options:
     [backend_install]="Install Windows on a disk partition (wimlib, no VM)"
     [backend_install_config]="Configure an existing Windows install (offline admin / OOBE)"
     [backend_snapshot]="Back up or restore a Windows partition (files or raw image)"
-    [backend_drivers]="Audit Windows drivers and install local packages"
+    [backend_drivers]="Audit Windows drivers and install local or DriverDex packages"
     [backend_uefi]="Inspect and delete UEFI boot entries (efibootmgr)"
     [install_select_disk]="Which disk do you want to install Windows on?"
     [install_disk_warning]="WARNING: the selected partition will be overwritten. Back up your data first."
@@ -693,11 +714,13 @@ Other options:
     [drivers_action_scan]="Scan hardware and write a report"
     [drivers_action_install]="Stage local drivers for the next Windows boot"
     [drivers_action_list]="List saved driver reports"
+    [drivers_action_download]="Download missing drivers from DriverDex and stage them"
+    [drivers_action_search]="Search DriverDex without downloading"
     [drivers_action_prompt]="Option [1]: "
     [drivers_partition_title]="Which Windows partition should be audited?"
     [drivers_partition_prompt]="Select the Windows partition [1]: "
     [drivers_dir_prompt]="Directory with Windows driver INF files: "
-    [drivers_action_required]="Pass --drivers-action scan|install|list, or run interactively."
+    [drivers_action_required]="Pass --drivers-action scan|install|list|download, or run interactively."
     [drivers_action_invalid]="Invalid drivers action: %s"
     [drivers_partition_invalid]="Drivers partition is not a block device: %s"
     [drivers_dir_required]="--install-drivers requires --driver-dir DIR."
@@ -734,6 +757,41 @@ Other options:
     [drivers_target_label]="Windows partition: %s"
     [drivers_dir_label]="Local driver directory: %s"
     [drivers_storage_label]="Driver report storage: %s"
+    [drivers_download_prompt]="Download and stage drivers for %s hardware ID(s)? [y/N]: "
+    [drivers_report_missing]="Driver report not found or unreadable: %s"
+    [drivers_jq_missing]="jq is required to read DriverDex manifests."
+    [drivers_sha256sum_missing]="sha256sum is required to verify DriverDex downloads."
+    [drivers_http_missing]="curl or wget is required to download DriverDex data."
+    [drivers_7z_missing]="7z (p7zip) is required to extract DriverDex packages."
+    [drivers_driverdex_starting]="Looking for missing drivers for %s..."
+    [drivers_driverdex_report_ids]="Missing hardware IDs in the report: %s"
+    [drivers_driverdex_loading_index]="Loading the DriverDex index..."
+    [drivers_driverdex_manifest_cached]="Manifest %s/%s cached: %s"
+    [drivers_driverdex_manifest_download]="Downloading manifest %s/%s: %s"
+    [drivers_driverdex_preparing_index]="Preparing the DriverDex catalog..."
+    [drivers_driverdex_index_ready]="DriverDex catalog ready: %s drivers"
+    [drivers_driverdex_indexing]="Indexing the DriverDex catalog..."
+    [drivers_driverdex_searching]="Searching DriverDex for %s hardware IDs..."
+    [drivers_driverdex_search_progress]="Search progress: %s/%s drivers, %s candidates"
+    [drivers_driverdex_index_failed]="Could not download or read the DriverDex index or manifests."
+    [drivers_driverdex_manifest_failed]="Could not load DriverDex manifest: %s"
+    [drivers_driverdex_no_candidates]="DriverDex has no candidates for the missing hardware IDs."
+    [drivers_driverdex_candidates_found]="Hardware IDs with DriverDex candidates: %s"
+    [drivers_driverdex_trying]="Trying %s: %s (score %s)..."
+    [drivers_driverdex_downloading]="Downloading and verifying driver packages..."
+    [drivers_driverdex_part_cached]="Using verified cached part: %s"
+    [drivers_driverdex_part_downloading]="Downloading: %s"
+    [drivers_driverdex_part_ok]="Downloaded and verified: %s"
+    [drivers_driverdex_part_bad_size]="Discarding part with unexpected size: %s != %s"
+    [drivers_driverdex_part_bad_hash]="Discarding part with bad SHA-256: %s"
+    [drivers_driverdex_extract_failed]="Could not extract driver package: %s"
+    [drivers_driverdex_success]="Driver ready for %s: %s"
+    [drivers_driverdex_summary]="%s driver package(s) prepared. Results: %s"
+    [drivers_driverdex_results]="DriverDex results: %s"
+    [drivers_driverdex_search_failed]="Could not search the DriverDex candidates."
+    [drivers_driverdex_report_empty]="The report has no missing hardware IDs: %s"
+    [drivers_driverdex_number_invalid]="Invalid --driverdex-%s value: %s"
+    [drivers_driverdex_range_invalid]="Invalid DriverDex range: start %s, end %s"
 
     # UEFI boot entry manager
     [uefi_unavailable]="UEFI firmware is not available (/sys/firmware/efi is missing)."

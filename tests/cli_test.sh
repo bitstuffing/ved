@@ -2064,6 +2064,296 @@ INF
         "$mount/Windows/Setup/Scripts/SetupComplete.cmd"
 )
 
+run_driverdex_helpers() (
+    set -e
+    # shellcheck source=../lib/core.sh
+    source "$PROJECT_ROOT/lib/core.sh"
+    # shellcheck source=../lib/i18n.sh
+    source "$PROJECT_ROOT/lib/i18n.sh"
+    VED_MESSAGES=()
+    # shellcheck source=../locale/en.sh
+    source "$PROJECT_ROOT/locale/en.sh"
+    info() { printf '%s\n' "$*" >>"$run/driverdex-info.log"; }
+    warn() { :; }
+    die() { printf 'die: %s\n' "$*" >&2; exit 1; }
+    ask() { printf '%s' "n"; }
+    print_command() { printf '%s\n' "$*"; }
+    have() { return 0; }
+    install_reged_import() { :; }
+
+    # shellcheck source=../lib/backends/drivers.sh
+    source "$PROJECT_ROOT/lib/backends/drivers.sh"
+
+    drivers_assert_partition() { :; }
+    windows_volume_writable() {
+        # Callers must pass the block device and the mounted root. Passing only
+        # the mount point used to fail later inside the helper under `set -u`.
+        [[ -n "${1:-}" && -n "${2:-}" ]] || return 1
+        [[ "$1" == "$VED_DRIVERS_PARTITION" ]]
+        [[ "$2" == "$VED_DRIVERS_MOUNT" ]]
+    }
+
+    local cache="$TMPDIR_TEST/driverdex-cache"
+    local output="$TMPDIR_TEST/driverdex-downloads"
+    local storage="$TMPDIR_TEST/driverdex-reports"
+    local run="$TMPDIR_TEST/driverdex-run"
+    local test_mount="$TMPDIR_TEST/driverdex-mount"
+    local report="$storage/20261201-120000-drivers.txt"
+    local good_hash good_size results stage compat_id
+    local got_id got_score got_version got_driver
+    local compat_ids="$run/compat-ids.txt"
+    local compat_all="$run/compat-all.json"
+    local compat_out="$run/compat-candidates.tsv"
+    local compat_progress="$run/compat-progress.log"
+    local scoring_ids="$run/scoring-ids.txt"
+    local scoring_all="$run/scoring-all.json"
+    local scoring_out="$run/scoring-candidates.tsv"
+    local t_exact_hw t_exact_compat t_more_hw t_generic_hw
+    local t_more_compat t_generic_compat
+
+    mkdir -p "$cache/manifests" "$output" "$storage" "$run" \
+        "$test_mount/Windows/System32/config" \
+        "$test_mount/Windows/System32/DriverStore/FileRepository"
+    : >"$test_mount/Windows/System32/config/SYSTEM"
+    printf '  PCI\\VEN_1234&DEV_5678                         FALTA\n' >"$report"
+
+    good_size="$(printf 'good-part' | wc -c)"
+    good_size="${good_size//[[:space:]]/}"
+    good_hash="$(printf 'good-part' | sha256sum | awk '{ print $1 }')"
+
+    printf '%s\n' \
+        '{"manifest_shards":[{"filename":"manifests/Test.manifest.json","active":true}]}' \
+        >"$cache/drivedex_index.json"
+    jq -n --arg hash "$good_hash" --argjson size "$good_size" '{
+        schema: "3.0",
+        drivers: [
+            {
+                id: "drv-bad",
+                pack: "BadPackage",
+                type: "Test",
+                provider: "Test Vendor",
+                version: "0.9",
+                hwids: ["PCI\\VEN_1234&DEV_5678"],
+                compatible_ids: [],
+                parts: [{
+                    part_num: 1,
+                    filename: "bad.7z.0001",
+                    url: "https://example.test/bad.7z.0001",
+                    sha256: "deadbeef",
+                    size_bytes: 8
+                }]
+            },
+            {
+                id: "drv-bad-size",
+                pack: "BadSizePackage",
+                type: "Test",
+                provider: "Test Vendor",
+                version: "0.95",
+                hwids: ["PCI\\VEN_1234&DEV_5678"],
+                compatible_ids: [],
+                parts: [{
+                    part_num: 1,
+                    filename: "bad-size.7z.0001",
+                    url: "https://example.test/bad-size.7z.0001",
+                    sha256: $hash,
+                    size_bytes: 999
+                }]
+            },
+            {
+                id: "drv-good",
+                pack: "GoodPackage",
+                type: "Test",
+                provider: "Test Vendor",
+                version: "1.0",
+                hwids: ["PCI\\VEN_1234&DEV_5678"],
+                compatible_ids: [],
+                parts: [{
+                    part_num: 1,
+                    filename: "good.7z.0001",
+                    url: "https://example.test/good.7z.0001",
+                    sha256: $hash,
+                    size_bytes: $size
+                }]
+            }
+        ]
+    }' >"$cache/manifests/Test.manifest.json"
+
+    curl() {
+        local out="" url="" arg
+        while (($# > 0)); do
+            arg="$1"
+            case "$arg" in
+                -o) out="${2:-}"; shift 2 ;;
+                -A|--retry|--connect-timeout|--max-time) shift 2 ;;
+                -*) shift ;;
+                *) url="$arg"; shift ;;
+            esac
+        done
+        [[ -n "$out" && -n "$url" ]] || return 2
+        case "$url" in
+            *bad.7z.0001) printf 'bad-part' >"$out" ;;
+            *bad-size.7z.0001) printf 'good-part' >"$out" ;;
+            *good.7z.0001) printf 'good-part' >"$out" ;;
+            *) return 22 ;;
+        esac
+    }
+
+    7z() {
+        local out="" arg
+        while (($# > 0)); do
+            arg="$1"
+            case "$arg" in
+                -o*) out="${arg#-o}"; shift ;;
+                *) shift ;;
+            esac
+        done
+        [[ -n "$out" ]] || return 2
+        mkdir -p "$out"
+        printf '[Models]\n"Fake Driver" = Install, PCI\\VEN_1234&DEV_5678\n' \
+            >"$out/driver.inf"
+    }
+
+    drivers_scan_hardware() {
+        printf '%s\n' 'PCI\VEN_1234&DEV_5678'
+    }
+
+    drivers_mount_partition() {
+        VED_DRIVERS_MOUNT="$test_mount"
+    }
+
+    VED_RUN_DIR="$run"
+    VED_DRIVERS_STORAGE="$storage"
+    VED_DRIVERS_STORAGE_DIR="$storage"
+    VED_DRIVERS_PARTITION="/dev/fake-windows"
+    VED_DRIVERDEX_CACHE="$cache"
+    VED_DRIVERDEX_OUTPUT="$output"
+    VED_DRIVERDEX_REPORT="$report"
+    VED_DRIVERDEX_MAX_CANDIDATES=10
+    VED_DRIVERDEX_REFRESH=0
+    VED_DRIVERDEX_START=0
+    VED_DRIVERDEX_END=""
+    VED_ASSUME_YES=1
+
+    # Exact hardware IDs must outrank exact compatible IDs, even when the
+    # compatible-ID candidate has a newer version.
+    compat_id='PCI\VEN_AAAA&DEV_BBBB'
+    printf '%s\n' "$compat_id" >"$compat_ids"
+    jq -n --arg target "$compat_id" '[
+        {
+            id: "drv-compat",
+            pack: "CompatiblePackage",
+            provider: "Test Vendor",
+            version: "9.0",
+            hwids: [],
+            compatible_ids: [$target],
+            parts: []
+        },
+        {
+            id: "drv-hw",
+            pack: "HardwarePackage",
+            provider: "Test Vendor",
+            version: "1.0",
+            hwids: [$target],
+            compatible_ids: [],
+            parts: []
+        }
+    ]' >"$compat_all"
+    drivers_driverdex_prepare_candidates "$compat_all" "$compat_ids" \
+        "$compat_out" 2>"$compat_progress"
+    IFS=$'\t' read -r got_id got_score got_version got_driver _ <"$compat_out"
+    [[ "$got_id" == "$compat_id" && "$got_score" == "100" &&
+       "$got_driver" == "drv-hw" ]] || return 1
+    grep -Fq 'Search progress: 2/2 drivers' "$compat_progress" || return 1
+
+    # All six match classes must survive normalization and indexing:
+    # exact H, exact C, more-specific H, generic H, more-specific C, generic C.
+    t_exact_hw='PCI\VEN_1111&DEV_0001'
+    t_exact_compat='PCI\VEN_1111&DEV_0002'
+    t_more_hw='PCI\VEN_1111&DEV_0003'
+    t_generic_hw='PCI\VEN_1111&DEV_0004&SUBSYS_AAAA'
+    t_more_compat='PCI\VEN_1111&DEV_0005'
+    t_generic_compat='PCI\VEN_1111&DEV_0006&SUBSYS_BBBB'
+    printf '%s\n' "$t_exact_hw" "$t_exact_compat" "$t_more_hw" \
+        "$t_generic_hw" "$t_more_compat" "$t_generic_compat" >"$scoring_ids"
+    jq -n \
+        --arg t1 "$t_exact_hw" --arg t2 "$t_exact_compat" \
+        --arg t3 "$t_more_hw" --arg t5 "$t_more_compat" '[
+            { id: "exact-hw", version: "1", hwids: ["pci/ven_1111&dev_0001"],
+              compatible_ids: [], parts: [] },
+            { id: "exact-compat", version: "1", hwids: [],
+              compatible_ids: [$t2], parts: [] },
+            { id: "more-hw", version: "1", hwids: [$t3 + "&SUBSYS_CCCC"],
+              compatible_ids: [], parts: [] },
+            { id: "generic-hw", version: "1",
+              hwids: ["PCI\\VEN_1111&DEV_0004"], compatible_ids: [], parts: [] },
+            { id: "more-compat", version: "1", hwids: [],
+              compatible_ids: [$t5 + "&REV_01"], parts: [] },
+            { id: "generic-compat", version: "1", hwids: [],
+              compatible_ids: ["PCI\\VEN_1111&DEV_0006"], parts: [] }
+        ]' >"$scoring_all"
+    drivers_driverdex_prepare_candidates "$scoring_all" "$scoring_ids" \
+        "$scoring_out" 2>/dev/null
+    T1="$t_exact_hw" T2="$t_exact_compat" T3="$t_more_hw" \
+        T4="$t_generic_hw" T5="$t_more_compat" T6="$t_generic_compat" \
+        awk -F'\t' '
+            $1 == ENVIRON["T1"] && $2 == 100 && $4 == "exact-hw" { ok++ }
+            $1 == ENVIRON["T2"] && $2 == 90 && $4 == "exact-compat" { ok++ }
+            $1 == ENVIRON["T3"] && $2 == 80 && $4 == "more-hw" { ok++ }
+            $1 == ENVIRON["T4"] && $2 == 75 && $4 == "generic-hw" { ok++ }
+            $1 == ENVIRON["T5"] && $2 == 70 && $4 == "more-compat" { ok++ }
+            $1 == ENVIRON["T6"] && $2 == 65 && $4 == "generic-compat" { ok++ }
+            END { exit ok != 6 }
+        ' "$scoring_out" || return 1
+
+    # Search-only must not download and must show the exact match.
+    VED_DRIVERDEX_SEARCH_ONLY=1
+    VED_DRIVERDEX_DOWNLOAD_ONLY=0
+    drivers_driverdex_run
+    results="$storage/driverdex-results.txt"
+    grep -Fq $'PCI\\VEN_1234&DEV_5678\tSEARCH\t100\tdrv-good' "$results" ||
+        return 1
+    [[ ! -d "$output/PCI_VEN_1234_DEV_5678" ]] || return 1
+
+    # The first package has a bad SHA-256; DriverDex must discard it, try the
+    # next candidate and stage the verified package for the next Windows boot.
+    VED_DRIVERDEX_SEARCH_ONLY=0
+    drivers_driverdex_run
+    grep -Fq $'PCI\\VEN_1234&DEV_5678\tDOWNLOADED\t100\tdrv-good' "$results" ||
+        return 1
+    grep -Fq $'GoodPackage' "$results" || return 1
+    if grep -Fq 'NO_DOWNLOAD' "$results"; then
+        return 1
+    fi
+    stage="$(awk -F'\t' '$4 == "drv-good" { print $8; exit }' "$results")"
+    [[ -n "$stage" && -f "$stage/driver.inf" ]] || return 1
+    [[ -f "$test_mount/Windows/Setup/Scripts/ved-drivers.cmd" ]] || return 1
+    grep -Fq 'pnputil /add-driver' \
+        "$test_mount/Windows/Setup/Scripts/ved-drivers.cmd" || return 1
+    grep -Fq 'ved-drivers.cmd' \
+        "$test_mount/Windows/Setup/Scripts/SetupComplete.cmd" || return 1
+    [[ -f "$run/drivers-runonce.reg" ]] || return 1
+
+    # DriverDex results must not be mistaken for an audit report.
+    mapfile -t listed < <(drivers_report_files)
+    [[ "${#listed[@]}" -eq 1 && "${listed[0]}" == "$(basename -- "$report")" ]] ||
+        return 1
+
+    # Long index/catalog operations must report progress instead of appearing
+    # stuck, and package downloads must announce each part.
+    grep -Fq 'Loading the DriverDex index...' "$run/driverdex-info.log" ||
+        return 1
+    grep -Fq 'Manifest 1/1 cached: manifests/Test.manifest.json' \
+        "$run/driverdex-info.log" || return 1
+    grep -Fq 'DriverDex catalog ready:' "$run/driverdex-info.log" || return 1
+    grep -Fq 'Missing hardware IDs in the report: 1' \
+        "$run/driverdex-info.log" || return 1
+    grep -Fq 'Searching DriverDex for 1 hardware IDs...' \
+        "$run/driverdex-info.log" || return 1
+    grep -Fq 'Downloading and verifying driver packages...' \
+        "$run/driverdex-info.log" || return 1
+    grep -Fq 'Downloading: good.7z.0001' "$run/driverdex-info.log" || return 1
+)
+
 run_uefi_backend_helpers() (
     set -e
     # shellcheck source=../lib/core.sh
@@ -2640,8 +2930,32 @@ run_ved drivers_install_requires_dir 1 '--install-drivers requires' \
 run_ved drivers_invalid_action 1 'Invalid drivers action' --backend drivers \
     --drivers-action bogus --version
 run_ved drivers_list_option 0 'ved 2.1.0' --list-driver-reports --version
+run_ved driverdex_backend_alias 0 'ved 2.1.0' --backend driverdex --version
+run_ved driverdex_backend_alias_long 0 'ved 2.1.0' --backend windows-driverdex --version
+run_ved driverdex_option 0 'ved 2.1.0' --driverdex --version
+run_ved driverdex_download_alias 0 'ved 2.1.0' --download-drivers --version
+run_ved driverdex_search_alias 0 'ved 2.1.0' --search-drivers --version
+run_ved driverdex_search_only_option 0 'ved 2.1.0' --driverdex \
+    --driverdex-search-only --version
+run_ved driverdex_options_accepted 0 'ved 2.1.0' --driverdex \
+    --driverdex-report /tmp/report.txt --driverdex-cache /tmp/cache \
+    --driverdex-output /tmp/downloads --driverdex-max-candidates 5 \
+    --driverdex-start 1 --driverdex-end 3 --driverdex-refresh \
+    --driverdex-download-only --version
+run_ved driverdex_invalid_candidates 1 'Invalid --driverdex-max-candidates' \
+    --driverdex --driverdex-max-candidates nope --version
+run_ved driverdex_invalid_start 1 'Invalid --driverdex-start' \
+    --driverdex --driverdex-start nope --version
+run_ved driverdex_invalid_end 1 'Invalid --driverdex-end' \
+    --driverdex --driverdex-end nope --version
+run_ved driverdex_invalid_range 1 'Invalid DriverDex range' \
+    --driverdex --driverdex-start 3 --driverdex-end 2 --version
 run_ved help_drivers 0 'Audit Windows drivers' --help
 run_ved help_driver_dir 0 '--driver-dir DIR' --help
+run_ved help_driverdex 0 '--driverdex' --help
+run_ved help_driverdex_cache 0 '--driverdex-cache DIR' --help
+run_ved help_driverdex_search_only 0 '--driverdex-search-only' --help
+run_ved help_driverdex_download_only 0 '--driverdex-download-only' --help
 run_ved uefi_backend_alias 0 'ved 2.1.0' --backend efibootmgr --version
 run_ved uefi_backend_alias_boot_manager 0 'ved 2.1.0' --backend boot-manager --version
 run_ved uefi_options_accepted 0 'ved 2.1.0' --backend uefi --boot-entry boot0002 \
@@ -2672,6 +2986,7 @@ run_case 'install backend helpers' run_install_helpers
 run_case 'install-config offline account' run_install_config
 run_case 'snapshot backend helpers' run_snapshot_helpers
 run_case 'drivers backend helpers' run_drivers_helpers
+run_case 'driverdex discovery and download helpers' run_driverdex_helpers
 run_case 'UEFI boot entry helpers' run_uefi_backend_helpers
 run_case 'install mount checks' run_install_mount_checks
 run_case 'EFI mount reuse' run_efi_mount_reuse

@@ -151,6 +151,14 @@ windows_mount_options() {
     printf '%s' "$options"
 }
 
+windows_mount_is_readonly() {
+    local mount="$1" options
+
+    options="$(findmnt -no OPTIONS "$mount" 2>/dev/null || true)"
+    [[ -n "$options" ]] || return 1
+    printf '%s\n' "${options//,/$'\n'}" | grep -qx 'ro'
+}
+
 windows_mount_partition() {
     local part="$1" target="$2" mount_type fstype options existing mount_error
     local -a mount_command=()
@@ -160,6 +168,8 @@ windows_mount_partition() {
         VED_WINDOWS_MOUNT="$existing"
         info "$(t windows_using_existing_mount "$existing")"
         if [[ "$VED_WINDOWS_WRITE" -eq 1 ]]; then
+            windows_mount_is_readonly "$existing" &&
+                die "$(t windows_readonly_mount "$existing")"
             warn "$(t windows_write_existing_mount)"
         fi
         return 0

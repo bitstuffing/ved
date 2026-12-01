@@ -1501,7 +1501,12 @@ ved_main() {
     fi
 
     if [[ "$VED_BACKEND" == "drivers" && -t 0 ]]; then
-        if [[ "$VED_DRIVERS_LIST" -eq 0 && "$VED_DRIVERDEX_SEARCH_ONLY" -eq 0 ]]; then
+        if [[ -z "$VED_DRIVERS_ACTION" && "$VED_DRIVERS_LIST" -eq 0 ]]; then
+            select_drivers_action
+        fi
+        if [[ "$VED_DRIVERS_LIST" -eq 0 &&
+              "$VED_DRIVERDEX_SEARCH_ONLY" -eq 0 &&
+              "$VED_DRIVERDEX_DOWNLOAD_ONLY" -eq 0 ]]; then
             if [[ -z "$VED_DISK" && -n "$VED_DRIVERS_PARTITION" ]]; then
                 VED_DISK="$(install_disk_parent "$VED_DRIVERS_PARTITION")"
                 run_args+=(--disk "$VED_DISK")
@@ -1617,7 +1622,6 @@ ved_main() {
         install_config) backend_install_config ;;
         snapshot) backend_snapshot ;;
         drivers) backend_drivers ;;
-        driverdex) drivers_driverdex ;;
         uefi) backend_uefi ;;
     esac
 }

@@ -130,6 +130,8 @@ package_name() {
         fedora:tar) printf '%s' "tar" ;;
         fedora:zstd) printf '%s' "zstd" ;;
         fedora:iconv) printf '%s' "glibc-common" ;;
+        fedora:jq) printf '%s' "jq" ;;
+        fedora:sevenzip) printf '%s' "p7zip" ;;
         fedora:chntpw) printf '%s' "chntpw" ;;
         fedora:reged) printf '%s' "chntpw" ;;
         fedora:sampasswd) printf '%s' "chntpw" ;;
@@ -160,6 +162,8 @@ package_name() {
         arch:tar) printf '%s' "tar" ;;
         arch:zstd) printf '%s' "zstd" ;;
         arch:iconv) printf '%s' "glibc" ;;
+        arch:jq) printf '%s' "jq" ;;
+        arch:sevenzip) printf '%s' "p7zip" ;;
         arch:chntpw) printf '%s' "chntpw" ;;
         arch:reged) printf '%s' "chntpw" ;;
         arch:sampasswd) printf '%s' "chntpw" ;;
@@ -190,6 +194,8 @@ package_name() {
         suse:tar) printf '%s' "tar" ;;
         suse:zstd) printf '%s' "zstd" ;;
         suse:iconv) printf '%s' "glibc" ;;
+        suse:jq) printf '%s' "jq" ;;
+        suse:sevenzip) printf '%s' "p7zip" ;;
         suse:chntpw) printf '%s' "chntpw" ;;
         suse:reged) printf '%s' "chntpw" ;;
         suse:sampasswd) printf '%s' "chntpw" ;;
@@ -220,6 +226,8 @@ package_name() {
         alpine:tar) printf '%s' "tar" ;;
         alpine:zstd) printf '%s' "zstd" ;;
         alpine:iconv) printf '%s' "musl-utils" ;;
+        alpine:jq) printf '%s' "jq" ;;
+        alpine:sevenzip) printf '%s' "p7zip" ;;
         alpine:chntpw) printf '%s' "chntpw" ;;
         alpine:reged) printf '%s' "chntpw" ;;
         alpine:sampasswd) printf '%s' "chntpw" ;;
@@ -250,6 +258,8 @@ package_name() {
         void:tar) printf '%s' "tar" ;;
         void:zstd) printf '%s' "zstd" ;;
         void:iconv) printf '%s' "glibc" ;;
+        void:jq) printf '%s' "jq" ;;
+        void:sevenzip) printf '%s' "p7zip" ;;
         void:chntpw) printf '%s' "chntpw" ;;
         void:reged) printf '%s' "chntpw" ;;
         void:sampasswd) printf '%s' "chntpw" ;;
@@ -273,7 +283,10 @@ logical_present() {
         xephyr) have Xephyr ;;
         dosfstools) have mkfs.vfat ;;
         util_linux) have lsblk && have mountpoint && have runuser && have umount ;;
-        coreutils) have truncate && have mktemp && have nproc && have chroot ;;
+        coreutils)
+            have truncate && have mktemp && have nproc && have chroot &&
+                have sha256sum
+            ;;
         findutils) have find ;;
         systemd_container) have systemd-nspawn ;;
         skopeo) have skopeo ;;
@@ -284,6 +297,8 @@ logical_present() {
         tar) have tar ;;
         zstd) have zstd ;;
         iconv) have iconv ;;
+        jq) have jq ;;
+        sevenzip) have 7z || have 7za || have 7zz ;;
         swtpm) have swtpm ;;
         pwsh) have pwsh || have powershell ;;
         ntfs_3g) have mount.ntfs || grep -qw ntfs3 /proc/filesystems 2>/dev/null ;;
@@ -371,8 +386,25 @@ ensure_dependencies() {
             optional=(zstd)
             ;;
         drivers)
-            required=(util_linux coreutils findutils ntfs_3g reged)
-            optional=(iconv)
+            case "${VED_DRIVERS_ACTION,,}" in
+                list)
+                    required=(findutils)
+                    ;;
+                download|driverdex)
+                    required=(coreutils findutils)
+                    optional=(iconv jq sevenzip http_client)
+                    if [[ "${VED_DRIVERDEX_SEARCH_ONLY:-0}" -eq 0 ]]; then
+                        required+=(ntfs_3g)
+                        if [[ "${VED_DRIVERDEX_DOWNLOAD_ONLY:-0}" -eq 0 ]]; then
+                            required+=(util_linux reged)
+                        fi
+                    fi
+                    ;;
+                *)
+                    required=(util_linux coreutils findutils ntfs_3g reged)
+                    optional=(iconv)
+                    ;;
+            esac
             ;;
         uefi)
             required=(efibootmgr)

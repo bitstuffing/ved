@@ -103,9 +103,11 @@ deliberate exception), and asks for the administrator password only once.
 - **Windows installation without virtualization**: selects a target disk and partition from a menu,
   reads an ISO/WIM (local or downloaded), lists the Windows editions with `wiminfo`, applies the
   chosen image with `wimapply` and creates the UEFI boot files with BCD-SYS. No QEMU/KVM is involved.
-- **Windows driver audit**: compares host hardware IDs with the offline Windows
-  DriverStore, writes a report and can stage local INF packages for installation
-  on the next Windows boot. No vendor scraping or automatic web download is done.
+- **Windows driver audit and DriverDex discovery**: compares host hardware IDs
+  with the offline Windows DriverStore, writes a report, stages local INF
+  packages, and can download verified missing packages from the public DriverDex
+  index for installation on the next Windows boot. Downloads happen only when
+  explicitly requested.
 - **Windows Utils**: partition detection, mount handling, GPO staging and update
   helpers live in one shared module used by the shell backend and both automatic
   update modes. The PowerShell backend only launches shells and dispatches updates.
@@ -141,7 +143,7 @@ dependencies are:
 | Windows installation (install backend) | `wimlib-imagex` / `wimapply` (`wimtools`, `wimlib-utils`, `wimlib`), `ntfs-3g`, `mkfs.ntfs`, `mkfs.vfat`, `efibootmgr` (to register the UEFI boot entry), `curl` or `wget` for downloads, `sgdisk` (optional, for `--prepare-disk`); BCD-SYS is downloaded automatically (or pass `--bcd-sys`) |
 | Existing Windows configuration (install-config backend) | `ntfs-3g`, `chntpw` (`chntpw`, `reged`, `sampasswd`) to edit the offline SAM and hives |
 | Windows snapshots (snapshot backend) | `ntfs-3g`, `tar`, `dd` (coreutils), `blockdev` (util-linux); `zstd` is optional for compressed archives/images |
-| Windows driver audit (drivers backend) | `ntfs-3g`, `findutils`, `reged` (from `chntpw`) for staging local drivers; `iconv` (UTF-16 INF) and `lspci`/`lsusb` (fallback hardware scan) are optional |
+| Windows driver audit and DriverDex (drivers backend) | `ntfs-3g`, `findutils`, and `reged` (from `chntpw`) for local staging; DriverDex downloads also need `jq`, `sha256sum`, `curl` or `wget`, and `7z` (`p7zip`); `iconv` (UTF-16 INF) and `lspci`/`lsusb` (fallback hardware scan) are optional |
 | Automatic Windows Update (`--auto`) | `curl` or `wget`, `efibootmgr`, `systemctl`, `iconv`; a missing Windows Boot Manager entry is created from the selected disk's EFI partition |
 | Automatic Windows Update in a VM (`--auto-vm`) | `curl` or `wget`, `qemu-img`/`qemu-nbd`, QEMU/KVM, OVMF, `mkfs.vfat` and `iconv`; **no** `efibootmgr` and no host reboot |
 | NTFS access (powershell backend) | `ntfs-3g` (its `ntfs-3g.probe` gives the safest hibernation check) or kernel `ntfs3` support |
@@ -215,7 +217,7 @@ The tool will:
 | **Windows installation** | `-b install` (aliases: `install-windows`, `windows-install`, `wininstall`, `wintogo`) | Applies a Windows ISO/WIM to a partition of a selected disk with `wimlib` and creates UEFI boot files with BCD-SYS. Runs entirely in the terminal; **no QEMU/KVM is started**. |
 | **Existing Windows configuration** | `-b install-config` (aliases: `configure-install`, `config-install`, `windows-config`) | On an already installed Windows that has booted at least once, enables/promotes an existing SAM user and writes the OOBE-skip registry keys offline. |
 | **Windows partition snapshots** | `-b snapshot` (aliases: `snap`, `windows-snapshot`, `backup`, `restore`) | Backs up an existing Windows partition as a file archive (`files`) or a raw byte-for-byte image (`raw`), with listing and confirmed restore. No QEMU/KVM is started. |
-| **Windows drivers** | `-b drivers` (aliases: `windows-drivers`, `win-drivers`, `driver-audit`, `driver-scan`) | Scans host hardware, compares it with the offline DriverStore, writes a report and stages local INF packages for the next Windows boot. No QEMU/KVM is started. |
+| **Windows drivers** | `-b drivers` (aliases: `windows-drivers`, `win-drivers`, `driver-audit`, `driver-scan`, `driverdex`) | Scans host hardware, compares it with the offline DriverStore, writes a report, stages local INF packages, and can download verified missing packages from DriverDex for the next Windows boot. No QEMU/KVM is started. |
 | **UEFI boot entries** | `-b uefi` (aliases: `efi`, `efibootmgr`, `boot-manager`) | Lists UEFI boot entries and deletes stale ones with `efibootmgr`, including all detected Windows Boot Manager entries. |
 
 For a Windows guest started directly with `-b qemu`, VED checks only the
@@ -907,6 +909,48 @@ issued. The target must be writable and cleanly shut down (Fast Startup and
 BitLocker are checked by the shared Windows mounter). Staging is only performed
 when explicitly requested; plain audits never write to Windows.
 
+### DriverDex discovery and verified downloads
+
+The `download` action (also available as `--driverdex` or the `driverdex`
+backend alias) reads the newest audit report, or the file passed with
+`--driverdex-report FILE`, and extracts the hardware IDs marked `MISSING` /
+`FALTA`. It then loads the public DriverDex index and its active manifest
+shards from `raw.githubusercontent.com/driverdex/driverdex/main/`, caching them
+in `~/.cache/ved/driverdex` (override with `--driverdex-cache DIR`). The cache
+is reused until `--driverdex-refresh` is requested. The index, each manifest,
+the catalog build, the indexed hardware-ID search and every package download
+print progress, so a long first run does not look stalled. The search indexes
+target prefixes once instead of comparing every catalog entry with every device
+ID.
+
+Candidates are matched against both INF hardware IDs and compatible IDs. Exact
+hardware-ID matches win over exact compatible-ID matches, followed by
+more-specific hardware IDs, generic covering IDs and partial compatible IDs.
+The first candidate that extracts successfully and contains an INF covering
+the missing device is used; failed verification, extraction or INF matching
+moves on to the next candidate. `--driverdex-max-candidates N` limits the
+packages tried per device (`0` means all, default `10`).
+
+Each package part is downloaded in `part_num` order, checked against its
+SHA-256 and size (when supplied by the manifest), concatenated, and extracted
+with `7z`. Packages are stored under `<drivers storage>/downloads` by default;
+use `--driverdex-output DIR` to change that. The extracted INF tree is then
+staged exactly like local drivers under `Windows\VED\Drivers\<timestamp>`, with
+the same `SetupComplete.cmd` and `RunOnce` hook that runs
+`pnputil /add-driver ... /install` on the next Windows boot. No forced reboot is
+issued. `--driverdex-download-only` downloads and extracts packages without
+mounting or writing to the Windows partition.
+
+A DriverDex run writes `driverdex-results.txt` next to the audit reports.
+Search-only runs never download packages or write to Windows. The one-based
+`--driverdex-end` option works together with the zero-based `--driverdex-start`
+option to process a slice of the missing hardware IDs, which is useful for
+testing or resuming a long run manually.
+
+Fresh-install behavior is unchanged: DriverDex is only consulted when the
+`download` action is explicitly selected, and plain `scan` reports remain
+read-only.
+
 ```bash
 # Interactive: choose the action, partition and local driver directory
 sudo ./ved -b drivers
@@ -919,13 +963,29 @@ sudo ./ved -b drivers --drivers-action scan \
 sudo ./ved --install-drivers --driver-dir ~/Descargas/Drivers \
   --target-partition /dev/nvme0n1p4
 
+# Search DriverDex without downloading packages or writing to Windows
+sudo ./ved --search-drivers --target-partition /dev/nvme0n1p4
+
+# Download verified packages and stage them for the next Windows boot
+sudo ./ved --driverdex --target-partition /dev/nvme0n1p4
+
+# Download and extract only (do not mount or write the Windows partition)
+sudo ./ved --driverdex --driverdex-download-only \
+  --target-partition /dev/nvme0n1p4
+
+# Use a specific report and try at most five packages per device
+sudo ./ved --driverdex \
+  --driverdex-report ~/.local/share/ved/windows/drivers/20261201-120000-drivers.txt \
+  --driverdex-max-candidates 5
+
 # List reports without sudo
 ./ved --list-driver-reports
 ```
 
-Aliases: `windows-drivers`, `win-drivers`, `driver-audit` and `driver-scan`.
-`--install-drivers` and `--list-driver-reports` automatically select this
-backend.
+Aliases: `windows-drivers`, `win-drivers`, `driver-audit`, `driver-scan`,
+`driverdex`, `windows-driverdex` and `download-drivers` (download action), plus
+`search-drivers` (search-only action). `--install-drivers` and
+`--list-driver-reports` automatically select this backend.
 
 ## Managing UEFI boot entries
 
@@ -1268,7 +1328,7 @@ Common options:
       --snapshot-no-compress
                         Store uncompressed tar/img files
       --drivers-action ACTION
-                        drivers backend: scan, install or list
+                        drivers backend: scan, install, list or download
       --driver-dir DIR  Directory with local Windows driver INF files
       --drivers-storage DIR
                         Driver report directory (default: ~/.local/share/ved/windows/drivers)
@@ -1277,6 +1337,27 @@ Common options:
       --list-driver-reports
                         List saved driver reports and exit
       --install-drivers Stage drivers from --driver-dir (implies drivers backend)
+      --driverdex       Download missing drivers from DriverDex and stage them
+                        (aliases: --download-drivers, --driverdex-download)
+      --search-drivers  Search DriverDex and show candidates without downloading
+                        (alias: --driverdex-search)
+      --driverdex-search-only
+                        With --driverdex, search and report only; never download packages
+      --driverdex-report FILE
+                        Driver report to read (default: newest report)
+      --driverdex-cache DIR
+                        DriverDex index/manifest cache (default: ~/.cache/ved/driverdex)
+      --driverdex-output DIR
+                        Downloaded/extracted driver directory
+      --driverdex-max-candidates N
+                        Packages to try per hardware ID (0 = all, default: 10)
+      --driverdex-start N
+                        Zero-based index of the first hardware ID to process
+      --driverdex-end N  One-based index of the last hardware ID to process
+      --driverdex-refresh
+                        Refresh the DriverDex index and manifests
+      --driverdex-download-only
+                        Download and extract packages without staging them
       --boot-entry BootXXXX
                         Delete this UEFI boot entry (uefi backend; comma-separated list allowed)
       --delete-windows-entries

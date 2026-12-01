@@ -322,6 +322,8 @@ select_drivers_action() {
     printf '  1) %s\n' "$(t drivers_action_scan)"
     printf '  2) %s\n' "$(t drivers_action_install)"
     printf '  3) %s\n' "$(t drivers_action_list)"
+    printf '  4) %s\n' "$(t drivers_action_download)"
+    printf '  5) %s\n' "$(t drivers_action_search)"
     echo
 
     option="$(ask "$(t drivers_action_prompt)" "1")"
@@ -329,6 +331,11 @@ select_drivers_action() {
         1) VED_DRIVERS_ACTION="scan" ;;
         2) VED_DRIVERS_ACTION="install" ;;
         3) VED_DRIVERS_ACTION="list" ;;
+        4) VED_DRIVERS_ACTION="download" ;;
+        5)
+            VED_DRIVERS_ACTION="download"
+            VED_DRIVERDEX_SEARCH_ONLY=1
+            ;;
         *) die "$(t invalid_option)" ;;
     esac
 
